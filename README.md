@@ -1,0 +1,31 @@
+# MiniMax Studio
+
+运行在 Windows 上的本地创作界面。Studio 用 FastAPI 管理队列与历史，通过本机 ComfyUI 调用 MiniMax H3。
+
+| 模型 | 功能 |
+|---|---|
+| FL2VA | 文生视频、首帧、首尾帧、续写，支持标准、8 步和 4 步 |
+| Ref2VA | 图片、视频与音频参考，支持标准和 4 步 |
+| H3-Image | 文生图、多图参考编辑和自定义尺寸 |
+
+## 在已部署环境运行
+
+本仓库只包含 Studio。运行时目录名为 Studio，父目录需要已配置的 ComfyUI、独立引擎环境 env、models（含 h3i.json 及对应权重）、input、output 和 temp。单独克隆仓库即可做静态检查，生成还需要这些本地依赖。
+
+1. 在 Studio 目录使用 Python 3.12 虚拟环境 env，按 requirements.txt 安装后端依赖。首次部署时准备 database、logs 和 temp 子目录。前端静态资源由后端提供。
+2. 使用父目录的 Start-Studio.cmd，或在仓库根目录运行 `.\env\Scripts\python.exe backend\launch.py start`。打开 [Studio](http://127.0.0.1:8888/)，等待 [ComfyUI](http://127.0.0.1:8188/) 在线。
+3. 每批可提交 1–32 份，种子 -1 表示随机。成品自动保存到父目录的 output/Studio。通过界面删除可同步清理历史。备份时同时保存 database、父目录的 input/Studio 和 output/Studio。
+4. 等待任务完成或取消，再运行父目录的 Stop-Studio.cmd。关闭浏览器不会停止服务，ComfyUI 需单独停止。
+
+## 仓库导航
+
+- [开发与测试](CONTRIBUTING.md) · [Agent 约定](AGENTS.md) · [项目 Skill](docs/skills.md)
+- [文档规范](docs/documentation.md) · [开发记录](docs/AIGC-Studio-开发记录.md) · [发版记录](docs/AIGC-Studio-发版记录.md)
+
+本机部署、硬件与性能记录存放在父目录的 docs 中。
+
+## 测试与运行包
+
+[测试目录及运行命令](tests/README.md) 随源码维护。在仓库根目录执行 `.\env\Scripts\python.exe scripts/build_runtime.py` 创建 `dist/Studio-runtime.zip`。正式分发使用该包，GitHub 自动生成的源码压缩包仍含测试。
+
+解压至已配置的 AIGC 根目录，保留原有 Studio/env、数据库和用户文件。更新前先备份并停止 Studio。该包仅含应用、启动脚本、依赖清单及空运行目录，不含 Python 环境、模型、ComfyUI、测试或用户数据。

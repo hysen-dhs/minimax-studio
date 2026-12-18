@@ -1,0 +1,388 @@
+from backend import references as ref
+import ctypes, re
+capacity=ctypes.c_ulonglong()
+ctypes.windll.kernel32.GetPhysicallyInstalledSystemMemory(ctypes.byref(capacity))
+import asyncio as A, json, time, uuid, sqlite3, subprocess, os, io, secrets, shutil
+from pathlib import Path
+from typing import Literal
+import httpx,psutil,websockets,imageio_ffmpeg
+from PIL import Image,ImageOps
+from fastapi import FastAPI,HTTPException,UploadFile,Request
+from fastapi.responses import FileResponse,JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel,Field
+
+S=Path(__file__).resolve().parents[1]
+R=S.parent
+I=R/'input'/'Studio'
+O=R/'output'/'Studio'
+for folder in I,O: folder.mkdir(exist_ok=True)
+ff=imageio_ffmpeg.get_ffmpeg_exe()
+model=json.loads((S/'workflows/base.json').read_text(encoding='utf-8-sig'))['nodes'][0]['widgets_values_named']
+db=sqlite3.connect(S/'database/studio.db',isolation_level=None)
+db.execute('create table if not exists jobs(id text primary key,data text)')
+jobs={k:json.loads(v) for k,v in db.execute('select * from jobs order by rowid')}
+def save(j):
+    jobs[j['id']]=j
+    db.execute('insert into jobs values(?,?) on conflict(id) do update set data=excluded.data',(j['id'],json.dumps(j)))
+for j in jobs.values():
+    if j['state'] in ('运行中','排队中'):
+        j.update(state='已中断',error='服务重启，请检查 ComfyUI 队列后复用参数。')
+        save(j)
+api=FastAPI(title='AIGC Studio')
+client=httpx.AsyncClient(base_url='http://127.0.0.1:8188',trust_env=False,timeout=15)
+status={'online':False,'gpu':[]}
+uid=lambda:uuid.uuid4().hex
+IMAGE_MODES=('文生图','图片编辑')
+IMAGE_SIZES={'1K':(1344,768,1024),'2K':(2688,1504,2048),'4K':(4096,2304,4096)}
+weights=json.loads((R/'models/h3i.json').read_text(encoding='utf8'))['siblings']
+required={R/'models'/x['rfilename']:x['size'] for x in weights if any(k in x['rfilename'] for k in ('image_pruned_int8','image_vae_fp16','h3_nvfp4_awq'))}
+def ready():
+    return len(required)==3 and all(p.is_file() and p.stat().st_size==n for p,n in required.items())
+def canvas(w,h):
+    if not (512<=w<=8192 and 512<=h<=8192):
+        raise HTTPException(400,'宽高各需 512–8192 像素')
+    if max(w,h)>4*min(w,h):raise HTTPException(400,'长边不能超过短边的 4 倍')
+    x,y=(w+31)//32*32,(h+31)//32*32
+    if x*y>20_000_000:raise HTTPException(400,'对齐后的画布不能超过 2000 万像素')
+    return x,y
+
+def finish_image(path,target,c):
+    if c['res']=='自定义':
+        w,h=c['width'],c['height']
+        with Image.open(path) as im:
+            if im.size!=canvas(w,h):raise ValueError('输出尺寸与画布不符')
+            if im.size!=(w,h):
+                x,y=(im.width-w)//2,(im.height-h)//2
+                im.crop((x,y,x+w,y+h)).save(target)
+        if (w,h)!=canvas(w,h):
+            path.unlink()
+            return
+    path.replace(target)
+
+def image_graph(c,prefix):
+    if c['res']=='自定义':
+        w,h=canvas(c['width'],c['height'])
+    else:
+        w,h,square=IMAGE_SIZES[c['res']]
+        if c['ratio']=='9:16':w,h=h,w
+        if c['ratio']=='1:1':w=h=square
+    g={}
+    def node(i,t,**kw):
+        g[str(i)]={'class_type':t,'inputs':kw}
+        return [str(i),0]
+    m=node(1,'UNETLoader',unet_name='minimax_h3_image_pruned_int8_convrot.safetensors',weight_dtype='default')
+    clip=node(2,'CLIPLoader',clip_name=model['clip_name'],type='minimax',device='default')
+    vae=node(3,'VAELoader',vae_name='minimax_h3_image_vae_fp16.safetensors')
+    refs={}
+    if c['mode']=='图片编辑':
+        for i,name in enumerate(c.get('images') or [c['first']],1):
+            refs[f'images.image_{i}']=node(3+i if i==1 else 10+i,'LoadImage',image='Studio/'+name)
+    pos=node(5,'MiniMaxH3ImageConditioning',clip=clip,vae=vae,prompt=c['prompt'],width=w,height=h,**refs)
+    neg=node(6,'ConditioningZeroOut',conditioning=pos)
+    z=node(7,'KSampler',model=m,positive=pos,negative=neg,latent_image=['5',1],seed=c['seed'],steps=6,cfg=1.,sampler_name='euler',scheduler='simple',denoise=1.)
+    img=node(8,'VAEDecodeTiled',samples=z,vae=vae,tile_size=512,overlap=64,temporal_size=64,temporal_overlap=8)
+    node(149,'SaveImage',images=img,filename_prefix=prefix)
+    return g
+
+class Config(BaseModel):
+    prompt:str=Field(min_length=1,max_length=2000)
+    video_model:Literal['FL2VA','Ref2VA']='FL2VA'
+    images:list[str]=Field(default_factory=list)
+    videos:list[str]=Field(default_factory=list)
+    audios:list[str]=Field(default_factory=list)
+    mode:Literal['参考生视频','文生视频','图生视频','首尾帧','文生图','图片编辑']='文生视频'
+    width:int=Field(default=1920,strict=True)
+    height:int=Field(default=1080,strict=True)
+    res:Literal['480P','720P','1080P','1K','2K','4K','自定义']='480P'
+    ratio:Literal['16:9','9:16','1:1']='16:9'
+    duration:Literal[5,10,15,20,25,30]=5
+    speed:Literal['标准','极速','超极速']='标准'
+    quantity:int=Field(default=1,ge=1,le=32,strict=True)
+    seed:int=Field(default=-1,ge=-1,le=2**48-1)
+    steps:int=Field(default=20,ge=1,le=50)
+    first:str=''
+    last:str=''
+    source:str=''
+def graph(c,sec,seed,first='',last='',prefix='Studio/test'):
+    w,h={'480P':(864,480),'720P':(1280,704),'1080P':(1920,1088)}[c['res']]
+    if c['ratio']=='9:16': w,h=h,w
+    if c['ratio']=='1:1':w=h
+    g={}
+    def add(i,t,**kw):
+        g[str(i)]={'class_type':t,'inputs':kw}
+        return [str(i),0]
+    v=add(127,'VAELoader',vae_name=model['vae_name'])
+    a=add(128,'VAELoader',vae_name=model['vae_name_1'])
+    reference=c.get('video_model')=='Ref2VA'
+    m=add(135,'UNETLoader',unet_name=ref.UNET if reference else model['unet_name'],weight_dtype='default')
+    if c['speed'] in ('极速','超极速'):
+        adapter='minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors' if c['speed']=='超极速' else model['lora_name']
+        m=add(142,'LoraLoaderModelOnly',model=m,lora_name=ref.TURBO if reference else adapter,strength_model=1.)
+    clip=add(136,'CLIPLoader',clip_name=model['clip_name'],type='minimax',device='default')
+    pics={}
+    if first:pics['first_frame']=add(1,'LoadImage',image='Studio/'+first)
+    if last:pics['last_frame']=add(2,'LoadImage',image='Studio/'+last)
+    cond=ref.condition(add,c,clip,v,a,w,h,sec*24+(5-sec*24)%17,first) if reference else add(139,'MiniMaxH3ImageToVideo',clip=clip,vae=v,prompt=c['prompt'],width=w,height=h,length=sec*24+(5-sec*24)%17,**pics)
+    latent=add(133,'SamplerCustomAdvanced',noise=add(137,'RandomNoise',noise_seed=seed),guider=add(134,'BasicGuider',model=m,conditioning=cond),sampler=add(131,'KSamplerSelect',sampler_name='res_multistep'),sigmas=add(132,'BasicScheduler',model=m,scheduler='simple',steps={'极速':8,'超极速':4}.get(c['speed'],c['steps']),denoise=1.),latent_image=['139',1])
+    vid=add(138,'CreateVideo',images=add(130,'VAEDecode',samples=latent,vae=v),audio=add(129,'VAEDecodeAudio',samples=latent,vae=a),fps=24.)
+    add(149,'SaveVideo',video=vid,filename_prefix=prefix,format='mp4',**{'format.codec':'auto'})
+    return g
+
+async def runff(*args):
+    p=await A.create_subprocess_exec(ff,'-loglevel','error','-y',*map(str,args),stderr=-1,creationflags=subprocess.CREATE_NO_WINDOW)
+    err=(await p.communicate())[1]
+    if p.returncode:raise ValueError(err.decode(errors='replace')[-400:])
+async def render(j,g):
+    async with websockets.connect('ws://127.0.0.1:8188/ws?clientId='+j['id'],max_size=None,proxy=None) as ws:
+        r=await client.post('/prompt',json={'client_id':j['id'],'prompt':g})
+        if r.status_code!=200:raise ValueError(r.text[:600])
+        pid=j['pid']=r.json()['prompt_id']
+        if j.get('cancel'):
+            await client.post('/queue',json={'delete':[pid]})
+            await client.post('/interrupt',json={'prompt_id':pid})
+            raise ValueError('取消')
+        while True:
+            try:
+                msg=await A.wait_for(ws.recv(),3)
+                if isinstance(msg,bytes):continue
+                ev=json.loads(msg); d=ev['data']
+                if d.get('prompt_id')!=pid:continue
+                if ev['type']=='progress':
+                    j['pct']=round(100*(j['part']-1+.92*d['value']/max(1,d['max']))/j['parts'])
+                if ev['type']=='execution_error':raise ValueError(d.get('exception_message','推理失败'))
+                if ev['type'] not in ('execution_success','execution_interrupted') and not(ev['type']=='executing' and d.get('node') is None):continue
+            except A.TimeoutError:pass
+            h=(await client.get('/history/'+pid)).json().get(pid)
+            if h:
+                if not h['status']['completed']:raise ValueError('生成中断，查看 ComfyUI 日志')
+                for group in h['outputs']['149'].values():
+                    if isinstance(group,list):
+                        for x in group:
+                            if isinstance(x,dict) and x.get('filename','').endswith(('.mp4','.png')):
+                                p=(R/'output'/x['subfolder']/x['filename']).resolve()
+                                if p.is_relative_to(O) and p.exists():return p
+                raise ValueError('未找到生成文件')
+            if j.get('cancel'):raise ValueError('取消')
+            q=(await client.get('/queue')).json()
+            if not any(x[1]==pid for x in q['queue_running']+q['queue_pending']):
+                if pid not in (await client.get('/history/'+pid)).json():raise ValueError('任务已从 ComfyUI 移除')
+async def produce(j):
+    c=j['cfg']; n=c['duration']; secs={20:[10,10],25:[15,10],30:[15,15]}.get(n,[n])
+    j.update(parts=len(secs),start=time.time(),state='运行中');save(j)
+    if c['mode'] in IMAGE_MODES:
+        j.update(part=1,parts=1)
+        path=await render(j,image_graph(c,'Studio/'+j['id']))
+        await A.to_thread(finish_image,path,O/(j['id']+'.png'),c)
+        j.update(pct=100,state='已完成')
+        return
+    first=c['first']; clips=[]
+    async def tail(p,k):
+        name=j['id']+str(k)+'.png'
+        await runff('-sseof','-0.5','-i',p,'-update','1',I/name)
+        return name
+    if c['source']:
+        prev=O/(c['source']+'.mp4'); clips.append(prev); first=await tail(prev,0)
+    for k,sec in enumerate(secs):
+        if j.get('cancel'):return
+        j.update(part=k+1,pid='')
+        path=await render(j,graph(c,sec,c['seed']+k,first,c['last'] if k==len(secs)-1 else '','Studio/parts/'+j['id']+'_'+str(k)))
+        clip=O/'parts'/(j['id']+str(k)+'.mp4')
+        await runff('-i',path,'-t',sec,'-c:v','libx264','-crf','16','-pix_fmt','yuv420p','-c:a','aac','-af','afade=t=in:d=0.04,afade=t=out:st='+str(sec-.04)+':d=0.04',clip)
+        clips.append(clip)
+        if k+1<len(secs):first=await tail(clip,k+1)
+    listing=S/'temp'/(j['id']+'.txt')
+    listing.write_text(''.join("file '"+p.as_posix()+"'\n" for p in clips))
+    await runff('-f','concat','-safe',0,'-i',listing,'-c','copy','-movflags','+faststart',O/(j['id']+'.mp4'))
+    j.update(pct=100,state='已完成')
+last_kind=None
+async def release():
+    q=(await client.get('/queue')).raise_for_status().json()
+    if q['queue_pending'] or q['queue_running']:raise HTTPException(409,'ComfyUI 正在执行任务')
+    (await client.post('/free',json={'unload_models':True,'free_memory':True})).raise_for_status()
+@api.post('/api/free')
+async def manual_free():
+    if any(j['state'] in ('运行中','排队中') for j in jobs.values()):raise HTTPException(409,'请等待队列清空')
+    await release()
+    return True
+async def worker():
+    global last_kind
+    while True:
+        await A.sleep(.4)
+        j=next((x for x in jobs.values() if x['state']=='排队中'),None)
+        if not j:continue
+        try:
+            kind='image' if j['cfg']['mode'] in IMAGE_MODES else j['cfg'].get('video_model','FL2VA')
+            if kind!=last_kind:
+                while True:
+                    try:
+                        await release()
+                        break
+                    except HTTPException:
+                        if j['state']!='排队中':break
+                        await A.sleep(2)
+                if j['state']!='排队中':continue
+                last_kind=kind
+            await produce(j)
+        except Exception as e:j.update(state='失败',error=str(e)[:600] or type(e).__name__)
+        if j.get('cancel'):j.update(state='已取消',error='')
+        j.update(end=time.time());save(j)
+async def monitor():
+    while True:
+        try:status['online']=(await client.get('/system_stats',timeout=2)).is_success
+        except Exception:status['online']=False
+        try:
+            p=await A.create_subprocess_exec('nvidia-smi','--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw','--format=csv,noheader,nounits',stdout=-1,creationflags=subprocess.CREATE_NO_WINDOW)
+            status['gpu']=(await p.communicate())[0].decode().splitlines()[0].split(', ')
+        except Exception:status['gpu']=[]
+        await A.sleep(2)
+@api.on_event('startup')
+async def startup():
+    api.state.tasks=[A.create_task(worker()),A.create_task(monitor())]
+@api.middleware('http')
+async def local(req:Request,next):
+    host=req.headers.get('host')
+    if host not in ('127.0.0.1:8888','localhost:8888') or req.headers.get('origin','http://'+host)!='http://'+host or (req.method=='POST' and req.headers.get('x-studio')!='1'):return JSONResponse({},403)
+    response=await next(req)
+    if req.url.path in ('/','/index.html','/app.js','/references.js','/style.css'):
+        response.headers['Cache-Control']='no-cache, must-revalidate'
+    return response
+def output_path(j):
+    return O/(j['id']+('.png' if j['cfg']['mode'] in IMAGE_MODES else '.mp4'))
+
+def missing(j):
+    return j['state']=='已完成' and not output_path(j).is_file()
+
+def remove_work(j,record_only):
+    key=j['id']
+    if j['state']!='已完成' or len(key)!=32 or not key.isalnum():
+        raise HTTPException(409,'仅可删除已完成的作品')
+    if any(other['state'] in ('运行中','排队中') and other['cfg'].get('source')==key for other in jobs.values()):
+        raise HTTPException(409,'有续写任务正在使用这段视频')
+    path=output_path(j)
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise HTTPException(409,'作品路径异常，未删除')
+    if record_only and path.exists():
+        raise HTTPException(409,'文件已恢复，请刷新后再确认')
+    staged=None
+    try:
+        db.execute('BEGIN')
+        if path.is_file():
+            staged=path.rename(O/('.deleting-'+key+'-'+uid()))
+        db.execute('DELETE FROM jobs WHERE id=?',(key,))
+        db.commit()
+    except (OSError,sqlite3.Error):
+        db.rollback()
+        if staged:staged.rename(path)
+        raise HTTPException(409,'删除失败，请关闭占用文件的程序后重试')
+    if staged:
+        try:staged.unlink()
+        except OSError:
+            staged.rename(path)
+            save(j)
+            raise HTTPException(409,'无法移除文件，已恢复记录')
+    del jobs[key]
+    return True
+
+@api.get('/api/state')
+async def state():
+    ram=psutil.virtual_memory()
+    return dict(**status,image_ready=ready(),cpu=psutil.cpu_percent(),ram=[round((ram.total-ram.available)/2**30,1),round(capacity.value/2**20) or round(ram.total/2**30)],free=round(shutil.disk_usage(S).free/2**30,1),jobs=list(reversed(jobs.values())),assets=sorted([p.name for p in I.glob('*.png') if len(p.stem)==32],key=lambda x:(I/x).stat().st_mtime,reverse=True))
+@api.post('/api/upload')
+async def upload(file:UploadFile):
+    if file.size>25000000:raise HTTPException(413,'图片不能超过 25 MB')
+    name=uid()+'.png'
+    try:
+        im=Image.open(file.file)
+        if im.width*im.height>40000000:raise ValueError()
+        ImageOps.exif_transpose(im).convert('RGB').save(I/name)
+    except Exception:raise HTTPException(400,'请选择有效图片，最多 4000 万像素')
+    return name
+@api.post('/api/reference/{kind}')
+async def upload_reference(kind:Literal['videos','audios'],file:UploadFile):
+    return await ref.prepare(file,kind,I,ff)
+@api.get('/media/{name}')
+async def media(name:str):
+    p=((I if (I/name).is_file() else O)/name).resolve()
+    if p.parent not in (I,O) or p.suffix not in ('.mp4','.png','.wav') or not p.stem.isalnum() or not p.is_file():raise HTTPException(404)
+    return FileResponse(p)
+@api.post('/api/jobs')
+async def submit(c:Config):
+    if not status['online']:raise HTTPException(503,'ComfyUI 未就绪')
+    if not c.prompt.strip():raise HTTPException(400,'请输入提示词')
+    image=c.mode in IMAGE_MODES
+    if c.video_model=='Ref2VA':
+        if c.mode!='参考生视频' or c.source:raise HTTPException(400,'参考生视频请使用参考素材，原片续写请选择 FL2VA')
+        ref.check(c,I)
+        for group,name in [('diffusion_models',ref.UNET),('loras',ref.TURBO if c.speed=='超极速' else None)]:
+            if name and not (R/'models'/group/name).is_file():raise HTTPException(409,'Ref2VA 权重缺失')
+        c.first=c.last=''
+    else:
+        if c.mode=='参考生视频':raise HTTPException(400,'请选择 Ref2VA')
+        c.videos,c.audios=[],[]
+        if c.mode=='图片编辑':
+            c.images=c.images or ([c.first] if c.first else [])
+            if not 1<=len(c.images)<=9:raise HTTPException(400,'图片编辑需要 1–9 张图片')
+            for n in re.findall(r'<Picture ([0-9]+)>',c.prompt):
+                if n not in {str(i+1) for i in range(len(c.images))}:raise HTTPException(400,'请检查参考图编号')
+            c.first=c.images[0]
+        else:c.images=[]
+    if image!=(c.res in IMAGE_SIZES or c.res=='自定义'):raise HTTPException(400,'分辨率不匹配')
+    if image:
+        if c.res=='自定义':canvas(c.width,c.height)
+        if not ready():raise HTTPException(409,'图片模型尚未就绪')
+        c.source=c.last=''
+        c.steps=6
+        c.speed='标准'
+        if c.mode=='文生图':c.first=''
+    if c.source:
+        old=jobs.get(c.source)
+        if not old or missing(old) or old['cfg']['mode'] in IMAGE_MODES or old['state']!='已完成':raise HTTPException(400,'原视频不可用')
+        c.ratio,c.res=old['cfg']['ratio'],old['cfg']['res']
+        c.first=c.last=''
+    else:
+        if c.mode=='文生视频':c.first=''
+        if c.mode!='首尾帧':c.last=''
+        for v in ([c.first,c.last] if c.mode=='首尾帧' else c.images if c.mode=='图片编辑' else [c.first] if c.mode=='图生视频' else []):
+            if v.endswith('.png') and v[:-4].isalnum() and (O/v).is_file() and not (I/v).exists():shutil.copyfile(O/v,I/v)
+            if not v.endswith('.png') or not v[:-4].isalnum() or not (I/v).is_file():raise HTTPException(400,'请先上传所需画面')
+    if not image:c.steps={'极速':8,'超极速':4}.get(c.speed,c.steps)
+    count=c.quantity
+    if c.seed>=0 and c.seed+count>2**48:raise HTTPException(400,'递增种子超出范围，请降低起始种子')
+    batch=uid()
+    seeds=set()
+    rows=[]
+    for i in range(count):
+        seed=c.seed+i if c.seed>=0 else secrets.randbits(46)
+        while seed in seeds:seed=secrets.randbits(46)
+        seeds.add(seed)
+        cfg=c.model_dump()
+        cfg.update(seed=seed,quantity=1)
+        rows.append(dict(id=uid(),cfg=cfg,state='排队中',pct=0,created=time.time(),
+                         batch=batch,ordinal=i+1,total=count))
+    db.execute('BEGIN')
+    try:
+        db.executemany('insert into jobs values(?,?)',[(r['id'],json.dumps(r)) for r in rows])
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    jobs.update((r['id'],r) for r in rows)
+    return rows[0]
+@api.post('/api/{id}/{op}')
+async def action(id:str,op:str):
+    j=jobs.get(id)
+    if not j:raise HTTPException(404)
+    if op in ('delete','forget'):return remove_work(j,op=='forget')
+    if op=='like':j['liked']=not j.get('liked')
+    elif op=='cancel':
+        if j['state']=='排队中':j['state']='已取消'
+        elif j['state']=='运行中':
+            j['cancel']=True
+            pid=j.get('pid')
+            if pid:
+                q=(await client.get('/queue')).json()
+                if any(x[1]==pid for x in q['queue_running']):await client.post('/interrupt',json={'prompt_id':pid})
+                else:await client.post('/queue',json={'delete':[pid]})
+    save(j);return True
+api.mount('/',StaticFiles(directory=S/'frontend',html=True))

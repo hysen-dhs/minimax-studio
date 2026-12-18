@@ -1,0 +1,9 @@
+{
+  "dependencies": {
+    "lucide": "^0.468.0",
+    "playwright-core": "^1.66.0"
+  },
+  "devDependencies": {
+    "prettier": "^3.10.3"
+  }
+}

@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><title>AIGC Studio · 视频创作</title
+  ><link rel="stylesheet" href="style.css?v=multi-2" />
+  <body>
+    <header>
+      <b
+        ><svg viewBox="0 0 40 34" width="36">
+          <path fill="#57f4b3" d="M1 9L27 0V11L17 17L35 12V32L15 26L1 32Z" />
+          <path fill="#119878" d="M1 32L17 17L35 32Z" />
+          <path fill="#10161c" d="M29 16h4v4h-4zm0 7h4v4h-4z" /></svg
+        >AIGC Studio</b
+      ><span
+        >我的项目　 <em>/</em>　 <button id="project">山湖晨光</button></span
+      >
+      <div>
+        <span id="online">正在连接</span>　│　<button onclick="panel(5)">
+          <i data-lucide="settings"></i>
+        </button>
+      </div>
+    </header>
+    <main>
+      <nav id="nav"></nav>
+      <section id="form">
+        <h2>视频生成</h2>
+        <label
+          >模型<select id="model">
+            <option>MiniMax H3 · FP8</option>
+          </select></label
+        >
+        <div id="mode" class="group"></div>
+        <div id="refs" hidden></div>
+        <div id="pics"></div>
+        <div class="between">
+          提示词
+          <button class="mint" id="opt">
+            <i data-lucide="sparkles"></i>优化
+          </button>
+        </div>
+        <div class="prompt">
+          <textarea
+            maxlength="2000"
+            id="prompt"
+            placeholder="描述场景、镜头运动与声音…"
+          >
+晨雾笼罩山湖，一叶木舟缓缓驶过水面。镜头贴近湖面向前推进，阳光穿透薄雾。</textarea
+          ><small id="count"></small>
+        </div>
+        <div id="choices"></div>
+        <details>
+          <summary>☷　高级设置</summary>
+          <label
+            >随机种子<input
+              type="number"
+              id="seed"
+              value="-1"
+              min="-1"
+              max="281474976710655" /></label
+          ><small>−1 表示随机</small
+          ><label
+            >标准步数<input
+              type="number"
+              min="1"
+              max="50"
+              id="steps"
+              value="20" /></label
+          ><small id="size"></small>
+        </details>
+        <button id="generate" class="primary">
+          <i data-lucide="play" fill="currentColor"></i>生成视频
+        </button>
+      </section>
+      <section id="view">
+        <h2><i data-lucide="film"></i>视频预览</h2>
+        <div id="player"><img src="lake.png" /><span>示例画面</span></div>
+        <div class="actions">
+          <button id="download"><i data-lucide="download"></i>下载视频</button
+          ><button id="reuse"><i data-lucide="copy"></i>复用参数</button
+          ><button id="extend" class="mint">
+            <i data-lucide="plus"></i>继续生成</button
+          ><button id="like" title="收藏"><i data-lucide="heart"></i></button
+          ><button
+            id="removeWork"
+            class="danger"
+            title="删除作品"
+            aria-label="删除作品"
+          >
+            <i data-lucide="trash-2"></i>删除
+          </button>
+        </div>
+        <h2><i data-lucide="images"></i>最近生成</h2>
+        <div id="recent"></div>
+      </section>
+    </main>
+    <footer>
+      <div id="hw" onclick="panel(4)"></div>
+      <div id="progress" onclick="panel(2)"></div>
+    </footer>
+    <dialog id="dialog">
+      <div class="between">
+        <h2 id="title"></h2>
+        <button onclick="dialog.close()">✕</button>
+      </div>
+      <article id="content"></article>
+    </dialog>
+    <div id="toast" hidden></div>
+    <script src="lucide.min.js"></script>
+    <script src="references.js?v=multi-2"></script>
+    <script src="app.js?v=multi-2"></script>
+  </body>
+</html>
