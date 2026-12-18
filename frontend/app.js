@@ -38,6 +38,48 @@ $("nav").innerHTML = symbols
       "</button>",
   )
   .join("");
+const versionButton = document.createElement("button");
+versionButton.id = "studioVersion";
+versionButton.title = "查看版本说明";
+versionButton.textContent = "版本说明";
+$("nav").append(versionButton);
+
+async function loadVersion() {
+  try {
+    const response = await fetch("/api/version", { cache: "no-store" });
+    if (!response.ok) throw Error();
+    const { version, history } = await response.json();
+    const releases = history.map(({ version: number, date, changes }) => {
+      const group = document.createElement("section");
+      const title = document.createElement("h3");
+      title.textContent = (version === number ? "当前版本 " : "") + "v" + number;
+      const time = document.createElement("time");
+      time.textContent = date;
+      title.append(time);
+      const list = document.createElement("ul");
+      for (const change of changes) {
+        const li = document.createElement("li");
+        li.textContent = change;
+        list.append(li);
+      }
+      group.append(title, list);
+      return group;
+    });
+    $("releaseList").replaceChildren(...releases);
+    versionButton.textContent = "Studio v" + version;
+    return true;
+  } catch {
+    versionButton.textContent = "版本说明";
+    return false;
+  }
+}
+versionButton.onclick = async () => {
+  if (!$("releaseList").childElementCount && !(await loadVersion()))
+    return toast("无法读取版本信息，请检查 Studio 服务");
+  $("releaseDialog").showModal();
+};
+loadVersion();
+
 const options = {
   mode: ["文生视频", "图生视频", "首尾帧"],
   res: ["480P", "720P", "1080P"],

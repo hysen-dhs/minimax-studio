@@ -6,13 +6,13 @@
 
 原硬件与成品核对记录保留在部署目录 docs 下的 Studio-本机验收快照-20261218.md。本次未改变生成逻辑或发布版本。
 
-[日常操作及相关文档](../README.md) · [多图编辑界面](H3-multi.png) · [Ref2VA 界面](Ref2VA.png)
+[日常操作及相关文档](../README.md) · [多图编辑界面](images/H3-multi.png) · [Ref2VA 界面](images/Ref2VA.png)
 
 ## 历史版本与开发日志
 
 2026-12-16 · 第五版视觉方案 · 首个可操作版本
 
-![本机 Edge 截图](Studio-preview.png)
+![本机 Edge 截图](images/Studio-preview.png)
 
 ## 使用
 
@@ -76,14 +76,18 @@
 
 视频生成顶部可选择 FL2VA（默认，文生视频、图生视频、首尾帧）或 Ref2VA（多模态参考）。切换时分别保留提示词草稿。旧任务默认 FL2VA。Ref2VA 标准使用 FP8，超极速加载 Ref2V Turbo 4 步，8 步极速仅用于 FL2VA。
 
-在 [参考界面](Ref2VA.png) 添加图片、视频或音频，点击编号插入 <Picture 1>、<Video 1>、<Audio 1>。也可选择已有作品并点击“用作参考”。移除引用会更新提示词编号。视频只取画面，需要原声时通过音频入口再次选择文件。音视频每段 2–15 秒、最大 256 MB。图片、视频、音频分别最多 9、3、3 个，总计 1–12 个。超过 15 秒分段生成，预留一张图片和一个总名额用于上一段末帧。
+在 [参考界面](images/Ref2VA.png) 添加图片、视频或音频，点击编号插入 <Picture 1>、<Video 1>、<Audio 1>。也可选择已有作品并点击“用作参考”。移除引用会更新提示词编号。视频只取画面，需要原声时通过音频入口再次选择文件。音视频每段 2–15 秒、最大 256 MB。图片、视频、音频分别最多 9、3、3 个，总计 1–12 个。超过 15 秒分段生成，预留一张图片和一个总名额用于上一段末帧。
 
 backend/references.py 处理输入校验、转码和参考节点，frontend/references.js 管理素材与模型。tests/integration/test_ref.py 校验 10 个任务图，tests/frontend/ref.tests/frontend/layout.test.cjs 使用模拟提交验证模型切换与图像引用。Edge 图片、视频和 Turbo 回归通过。未进行真实 Ref2VA 推理，显存峰值、成片效果与耗时待测。
 
 ## 2026-12-17 H3-Image 多图参考
 图片生成 → 图片编辑 · 多图参考。Studio 支持 1–9 张图（含底图），允许批量上传、从素材库选择或加入当前预览图片。首图为底图，“设为底图”和移除操作会重新映射提示词中的 <Picture n>。旧任务兼容 first，新任务以 images 顺序保存，文生图不提交参考图。复用现有 INT8 权重。
-[界面截图](H3-multi.png)。tests/integration/test_multi.py 离线校验单图、双图和 9 图工作流及异常输入。tests/frontend/multi.tests/frontend/layout.test.cjs 模拟上传和提交验证换底图、移除与编号。图片、FL2VA、Ref2VA 浏览器回归通过。尚未实测多图推理，9 张为界面限制，显存峰值待测。
+[界面截图](images/H3-multi.png)。tests/integration/test_multi.py 离线校验单图、双图和 9 图工作流及异常输入。tests/frontend/multi.tests/frontend/layout.test.cjs 模拟上传和提交验证换底图、移除与编号。图片、FL2VA、Ref2VA 浏览器回归通过。尚未实测多图推理，9 张为界面限制，显存峰值待测。
 
 ## 测试目录与运行包
 
 将 16 个脚本归入 tests，前端使用隔离端口与模拟数据，媒体拼接测试使用内存数据库。运行包由 scripts/build_runtime.py 按清单构建。详见[测试说明](../tests/README.md)。
+
+## $(Get-Date -Format yyyy-MM-dd) 版本信息与发布检查
+
+VERSION 为服务及打包入口。GET /api/version 返回版本号和根目录 CHANGELOG.md 中的历史条目。左侧导航底部可查看版本说明。已验证本机 API、浏览器版本弹窗及前端回归。历史版本保留补编说明，此次未发布新版本。

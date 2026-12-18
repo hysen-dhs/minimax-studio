@@ -1,0 +1,4 @@
+interface:
+  display_name: "Studio Git 与版本管理"
+  short_description: "为 Studio 规划分支和提交，判断版本增量并核对标签与发布状态"
+  default_prompt: "请使用 $studio-git 检查当前改动，建议分支、提交信息和版本号。"

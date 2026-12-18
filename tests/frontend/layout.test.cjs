@@ -28,7 +28,7 @@ const { chromium } = require("playwright-core");
     await p.getByText("首尾帧", { exact: true }).click();
     console.log(await p.locator("#pics").innerText());
     await p.locator("#nav button").nth(2).click();
-    console.log(await p.locator("dialog").innerText());
+    console.log(await p.locator("#dialog[open]").innerText());
   } finally {
     await b.close();
   }

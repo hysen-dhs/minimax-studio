@@ -4,7 +4,7 @@
     name="viewport"
     content="width=device-width,initial-scale=1"
   /><title>AIGC Studio · 视频创作</title
-  ><link rel="stylesheet" href="style.css?v=multi-2" />
+  ><link rel="stylesheet" href="style.css?v=release-1" />
   <body>
     <header>
       <b
@@ -106,9 +106,16 @@
       </div>
       <article id="content"></article>
     </dialog>
+    <dialog id="releaseDialog" aria-labelledby="releaseTitle">
+      <div class="between">
+        <h2 id="releaseTitle">版本说明</h2>
+        <form method="dialog"><button aria-label="关闭版本说明">✕</button></form>
+      </div>
+      <div id="releaseList"></div>
+    </dialog>
     <div id="toast" hidden></div>
     <script src="lucide.min.js"></script>
-    <script src="references.js?v=multi-2"></script>
-    <script src="app.js?v=multi-2"></script>
+    <script src="references.js?v=release-1"></script>
+    <script src="app.js?v=release-1"></script>
   </body>
 </html>

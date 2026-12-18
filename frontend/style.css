@@ -81,6 +81,8 @@ main {
   padding-right: 0.85vw;
 }
 nav {
+  display: flex;
+  flex-direction: column;
   border-right: 1px solid var(--line);
   padding: 2.4vh 0.45vw;
   background: linear-gradient(135deg, #0d1016, #101823);
@@ -670,3 +672,26 @@ button.danger:hover:not(:disabled) {
 }
 
 #form:has(#refs:not([hidden])) .prompt { height: clamp(100px, 10vh, 240px); }
+
+#studioVersion {
+  margin-top: auto;
+  color: #98a7b9;
+  font-size: 0.85em;
+  justify-content: center;
+  padding: 0;
+  white-space: nowrap;
+}
+#studioVersion:hover, #releaseList section:first-child h3 { color: var(--mint); }
+#releaseList section {
+  margin-top: 1.2em;
+  padding: 1.1em 0 0;
+  border: none;
+  border-top: 1px solid var(--line);
+  background: none;
+  border-radius: 0;
+  display: block;
+}
+#releaseList h3 { font-size: 1em; }
+#releaseList time { margin-left: 1em; font-size: .85em; font-weight: normal; color: #98a7b9; }
+#releaseList ul { margin: .6em 0 0; padding-left: 1.35em; line-height: 1.8; }
+#releaseList li::marker { color: #7893aa; }

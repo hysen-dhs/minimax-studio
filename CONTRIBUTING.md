@@ -30,4 +30,4 @@
 - 建议以 main 为稳定分支，使用 feat/、fix/、docs/ 等短期分支。提交按单一目的拆分，如 fix(history): 修复旧任务复用。首次提交前通过 git status --short 和 git diff --cached 核对实际文件，尤其是截图、工作流和样例数据。
 - 合并前说明用户可见变化、测试证据、兼容性及恢复方式。改动涉及运行环境时同步依赖清单与锁文件。
 - 使用 v主版本.次版本.修订号。破坏兼容、向后兼容功能、修复分别递增对应版本。发布前验证备份及迁移，核对发版记录，获授权后对已验证提交打标签、推送。早期文档补编版本不代表已有 Git 标签。
-- [文档维护](docs/documentation.md) · [项目 Skill](docs/skills.md) · [Agent 协作](AGENTS.md)
+- [文档维护](docs/documentation.md) · [项目 Skill](.agents/README.md) · [Agent 协作](AGENTS.md)

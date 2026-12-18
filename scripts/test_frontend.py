@@ -3,6 +3,8 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import subprocess
 import threading
+import json
+from check_version import read_release
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -15,9 +17,12 @@ class Handler(SimpleHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path.split("?")[0] != "/api/state":
+        if self.path == "/api/version":
+            body = json.dumps(read_release()).encode()
+        elif self.path == "/api/state":
+            body = (ROOT / "tests/fixtures/state.json").read_bytes()
+        else:
             return super().do_GET()
-        body = (ROOT / "tests/fixtures/state.json").read_bytes()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))

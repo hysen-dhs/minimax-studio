@@ -6,6 +6,8 @@ import re
 import subprocess
 import sys
 
+from check_version import verify
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -38,7 +40,7 @@ def check(path: Path) -> None:
 
 
 def main() -> int:
-    required = {"README.md", "CONTRIBUTING.md", "AGENTS.md", "docs/skills.md",
+    required = {"README.md", "CONTRIBUTING.md", "AGENTS.md", ".agents/README.md",
                 "backend/app.py", "frontend/app.js", "workflows/base.json"}
     paths = {ROOT / name for name in required}
     for folder in ("backend", "frontend", "workflows", "docs", "scripts", "tests", ".agents/skills"):
@@ -48,6 +50,11 @@ def main() -> int:
         paths.update(ROOT.glob(pattern))
     paths.update(d / "SKILL.md" for d in (ROOT / ".agents/skills").iterdir() if d.is_dir())
     errors = 0
+    try:
+        verify()
+    except (OSError, ValueError) as exc:
+        print(exc, file=sys.stderr)
+        errors += 1
     for path in sorted(paths):
         try:
             check(path)

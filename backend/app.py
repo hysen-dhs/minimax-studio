@@ -29,7 +29,17 @@ for j in jobs.values():
     if j['state'] in ('运行中','排队中'):
         j.update(state='已中断',error='服务重启，请检查 ComfyUI 队列后复用参数。')
         save(j)
-api=FastAPI(title='AIGC Studio')
+from backend.version import read_release
+
+RELEASE_INFO = read_release()
+api = FastAPI(title="AIGC Studio", version=RELEASE_INFO["version"])
+
+
+@api.get("/api/version")
+async def version_info():
+    return RELEASE_INFO
+
+
 client=httpx.AsyncClient(base_url='http://127.0.0.1:8188',trust_env=False,timeout=15)
 status={'online':False,'gpu':[]}
 uid=lambda:uuid.uuid4().hex

@@ -1,5 +1,11 @@
 # MiniMax Studio
 
+**当前版本：v1.1.0**
+
+[更新日志](CHANGELOG.md) · [版本号](VERSION)
+
+## 当前版本功能
+
 运行在 Windows 上的本地创作界面。Studio 用 FastAPI 管理队列与历史，通过本机 ComfyUI 调用 MiniMax H3。
 
 | 模型 | 功能 |
@@ -7,6 +13,8 @@
 | FL2VA | 文生视频、首帧、首尾帧、续写，支持标准、8 步和 4 步 |
 | Ref2VA | 图片、视频与音频参考，支持标准和 4 步 |
 | H3-Image | 文生图、多图参考编辑和自定义尺寸 |
+
+支持批量生成、下载重命名、作品收藏与删除、历史参数复用、任务队列和资源监控。点击左侧底部版本号查看版本说明，API 为 GET /api/version。
 
 ## 在已部署环境运行
 
@@ -19,13 +27,13 @@
 
 ## 仓库导航
 
-- [开发与测试](CONTRIBUTING.md) · [Agent 约定](AGENTS.md) · [项目 Skill](docs/skills.md)
-- [文档规范](docs/documentation.md) · [开发记录](docs/AIGC-Studio-开发记录.md) · [发版记录](docs/AIGC-Studio-发版记录.md)
+- [开发与测试](CONTRIBUTING.md) · [Agent 约定](AGENTS.md) · [项目 Skill](.agents/README.md)
+- [文档规范](docs/documentation.md) · [开发记录](docs/AIGC-Studio-开发记录.md) · [发版记录](CHANGELOG.md)
 
 本机部署、硬件与性能记录存放在父目录的 docs 中。
 
 ## 测试与运行包
 
-[测试目录及运行命令](tests/README.md) 随源码维护。在仓库根目录执行 `.\env\Scripts\python.exe scripts/build_runtime.py` 创建 `dist/Studio-runtime.zip`。正式分发使用该包，GitHub 自动生成的源码压缩包仍含测试。
+[测试目录及运行命令](tests/README.md) 随源码维护。在仓库根目录执行 `.\env\Scripts\python.exe scripts/build_runtime.py` 创建 `dist/Studio-v<版本号>-runtime.zip`。正式分发使用该包，GitHub 自动生成的源码压缩包仍含测试。
 
 解压至已配置的 AIGC 根目录，保留原有 Studio/env、数据库和用户文件。更新前先备份并停止 Studio。该包仅含应用、启动脚本、依赖清单及空运行目录，不含 Python 环境、模型、ComfyUI、测试或用户数据。
