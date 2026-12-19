@@ -64,6 +64,7 @@ PE_FILE = 'qwen3.8_27b_minimax_h3_image_pe_w4a8_gptq.safetensors'
 PE_FLOW = R/'workflows/H3-Image-PE-27B.api.json'
 sizes = {x['rfilename']: x['size'] for x in weights}
 pe_busy = False
+pe_task = None
 
 def installed(name):
     path = R/'models'/name
@@ -79,13 +80,15 @@ def pe_ready():
 
 def pe_graph(prompt):
     template = json.loads(PE_FLOW.read_text(encoding='utf-8-sig'))['2']['inputs']
-    prefix, marker, _ = template['prompt'].rpartition('\ninput_text:')
+    chinese = template['prompt'].replace('English','Simplified Chinese').replace('ENGLISH','CHINESE')
+    prefix, marker, _ = chinese.rpartition('\ninput_text:')
     if not marker:
         raise ValueError('扩写模板格式错误')
     return {
         '1': dict(class_type='CLIPLoader',inputs=dict(clip_name=PE_FILE,type='minimax',device='default')),
         '2': dict(class_type='TextGenerateV2',inputs=dict(clip=['1',0],sampling_mode='off',
-            max_length=4096,thinking=True,use_default_template=True,system_prompt=template['system_prompt'],
+            max_length=4096,thinking=True,use_default_template=True,system_prompt=template['system_prompt']+
+            ' Write expanded_caption in Simplified Chinese. Preserve quoted text verbatim.',
             prompt=prefix+marker+' '+prompt+'\noutput_text:')),
         '3': dict(class_type='PreviewAny',inputs=dict(source=['2',0])),
     }
@@ -145,6 +148,7 @@ def image_graph(c,prefix):
 
 class Config(BaseModel):
     prompt:str=Field(min_length=1,max_length=2000)
+    original_prompt:str=Field(default='',max_length=2000)
     image_model:Literal['INT8','BF16']='INT8'
     video_model:Literal['FL2VA','Ref2VA']='FL2VA'
     images:list[str]=Field(default_factory=list)
@@ -307,30 +311,49 @@ async def release():
     if q['queue_pending'] or q['queue_running']:raise HTTPException(409,'ComfyUI 正在执行任务')
     (await client.post('/free',json={'unload_models':True,'free_memory':True})).raise_for_status()
 class Expansion(BaseModel):
+    request_id:str=Field(default='',pattern='^[a-f0-9]{32}$')
     prompt:str=Field(min_length=1,max_length=2000)
 
 @api.post('/api/expand')
 async def expand(body:Expansion):
-    global pe_busy,last_kind
+    global pe_busy,last_kind,pe_task
     if not body.prompt.strip():raise HTTPException(400,'请输入提示词')
     if not pe_ready():raise HTTPException(409,'请检查 PE 权重和扩写工作流')
     if not status['online']:raise HTTPException(503,'ComfyUI 未就绪')
     if pe_busy or any(j['state'] in ACTIVE for j in jobs.values()):
         raise HTTPException(409,'请等待当前任务完成')
+    task=dict(id=uid(),request_id=body.request_id,part=1,parts=1)
+    pe_task=task
     pe_busy=True
     try:
         graph=pe_graph(body.prompt.strip())
         if last_kind!='pe':
             await release()
             last_kind='pe'
-        task=dict(id=uid(),part=1,parts=1)
-        return dict(prompt=await render(task,graph))
+        if task.get('cancel'):raise HTTPException(409,'扩写已取消')
+        result=await render(task,graph)
+        if task.get('cancel'):raise HTTPException(409,'扩写已取消')
+        return dict(prompt=result)
     except HTTPException:
         raise
     except Exception as exc:
+        if task.get('cancel'):raise HTTPException(409,'扩写已取消') from exc
         raise HTTPException(502,'扩写失败，请检查 PE 工作流和 ComfyUI 日志') from exc
     finally:
         pe_busy=False
+        pe_task=None
+
+@api.post('/api/expand/{request_id}/cancel')
+async def cancel_expansion(request_id:str):
+    task=pe_task
+    if not task or task['request_id']!=request_id:
+        raise HTTPException(404,'当前扩写已结束')
+    task['cancel']=True
+    pid=task.get('pid')
+    if pid:
+        (await client.post('/queue',json={'delete':[pid]})).raise_for_status()
+        (await client.post('/interrupt',json={'prompt_id':pid})).raise_for_status()
+    return True
 
 @api.post('/api/free')
 async def manual_free():

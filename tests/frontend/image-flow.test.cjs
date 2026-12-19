@@ -58,6 +58,10 @@ const { chromium } = require("playwright-core"),
     await p.click("#expand");
     await p.click("#applyCaption");
     assert.equal(await p.inputValue("#prompt"), "A blue vase.");
+    await p.click("#generate");
+    await p.waitForTimeout(200);
+    assert.equal(sent.original_prompt, "test");
+    assert.equal(sent.prompt, "A blue vase.");
     await p.click("#opt");
     assert.equal(await p.inputValue("#prompt"), "test");
     p.setDefaultTimeout(4000);

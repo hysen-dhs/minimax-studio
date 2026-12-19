@@ -12,6 +12,7 @@ async def main():
         a.status['online']=True
         assert a.pe_ready() and a.ready() and a.ready('BF16')
         graphs=[a.pe_graph('blue vase')]
+        assert 'Simplified Chinese' in graphs[0]['2']['inputs']['prompt']
         assert graphs[0]['2']['inputs']['prompt'].endswith('input_text: blue vase\noutput_text:')
         assert a.caption({'3':{'text':['{"expanded_caption":"a blue vase"}']}})=='a blue vase'
         with patch.object(a,'pe_busy',True):

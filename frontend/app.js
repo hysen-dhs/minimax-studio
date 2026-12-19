@@ -6,7 +6,16 @@ const $ = (id) => document.getElementById(id),
       .replaceAll("&", "&amp;")
       .replaceAll("<", "&lt;")
       .replaceAll(">", "&gt;");
-let expanding = false;
+let expanding = false, expansionId = "", expansionStart = 0;
+function expansionStatus() {
+  const elapsed = Math.floor((Date.now() - expansionStart) / 1000);
+  const clock = [Math.floor(elapsed / 60), elapsed % 60].map(v => String(v).padStart(2,"0")).join(":");
+  $("expand").textContent = expanding ? "扩写中 " + clock : data.pe_busy ? "扩写中…" : "AI 扩写";
+  $("stopExpansion").hidden = !expanding;
+  $("opt").hidden = cfg.mode === "文生图" && (!cfg.original_prompt || expanding);
+  $("opt").textContent = cfg.mode === "文生图" ? "撤销扩写" : "模板润色";
+  $("opt").title = cfg.mode === "文生图" ? "恢复扩写前的原文" : "本地模板润色，可撤销";
+}
 let data = { jobs: [], assets: [] },
   selected = "",
   view = -1,
@@ -116,6 +125,7 @@ function switchType(pic) {
   cfg.images = []; cfg.videos = []; cfg.audios = [];
   cfg.first = cfg.last = "";
   cfg.video_model = "FL2VA";
+  delete cfg.original_prompt;
   cfg.mode = pic ? "文生图" : "文生视频";
   cfg.res = pic ? "2K" : "720P";
   cfg.speed = "标准";
@@ -215,9 +225,9 @@ const validQty = () =>
 function availability() {
   const blocked = isPic(cfg) && !(cfg.image_model === "BF16" ? data.bf16_ready : data.image_ready);
   const busy = expanding || data.pe_busy;
-  $("expand").hidden = cfg.mode !== "文生图";
+  $("expand").hidden = !expanding && cfg.mode !== "文生图";
   $("expand").disabled = !!busy || !data.pe_ready;
-  $("expand").textContent = busy ? "扩写中…" : "AI 扩写";
+  expansionStatus();
   $("expand").title = data.pe_ready ? "27B 本地扩写，预览后应用" : "PE 权重或工作流未就绪";
   $("generate").disabled = !!busy || blocked || importing || !!sizeError() || !validQty();
   $("generate").lastChild.nodeValue = blocked
@@ -341,9 +351,13 @@ $("expand").onclick = async () => {
   const p = $("prompt"), before = p.value, result = $("caption");
   if (!before.trim()) return toast("先输入画面描述");
   expanding = true;
+  expansionStart = Date.now();
+  expansionId = crypto.randomUUID().replaceAll("-", "");
+  $("stopExpansion").disabled = false;
+  const timerId = setInterval(expansionStatus, 500);
   availability();
   try {
-    const reply = await post("expand", { prompt: before });
+    const reply = await post("expand", { prompt: before, request_id: expansionId });
     if (cfg.mode !== "文生图" || p.value !== before)
       return toast("输入已改变，已保留当前内容");
     result.value = reply.prompt;
@@ -353,25 +367,47 @@ $("expand").onclick = async () => {
     };
     result.oninput();
     $("applyCaption").onclick = () => {
-      original = before;
-      optimized = p.value = result.value.trim();
+      cfg.original_prompt = before;
+      p.value = result.value.trim();
       p.oninput();
       $("expansion").close();
-      toast("已应用，点击优化可撤销");
+      expansionStatus();
+      toast("已应用，点击撤销扩写可恢复原文");
     };
     $("expansion").showModal();
   } catch (error) {
     toast(error.message);
   } finally {
+    clearInterval(timerId);
     expanding = false;
     availability();
   }
 };
-$("opt").title = "本地模板润色，可撤销";
+$("stopExpansion").onclick = async () => {
+  const id = expansionId;
+  $("stopExpansion").disabled = true;
+  try {
+    await post("expand/" + id + "/cancel");
+  } catch (error) {
+    if (expanding && id === expansionId) {
+      $("stopExpansion").disabled = false;
+      toast(error.message);
+    }
+  }
+};
 let original, optimized;
 $("opt").onclick = () => {
   let p = $("prompt");
   if (!p.value.trim()) return toast("先输入画面描述");
+  if (cfg.mode === "文生图") {
+    if (cfg.original_prompt) {
+      p.value = cfg.original_prompt;
+      delete cfg.original_prompt;
+      p.oninput();
+      expansionStatus();
+    }
+    return;
+  }
   if (p.value === optimized) {
     p.value = original;
     optimized = null;
@@ -449,6 +485,7 @@ async function generate(source = "") {
   try {
     await post("jobs", {
       ...cfg,
+      original_prompt: cfg.mode === "文生图" ? cfg.original_prompt || "" : "",
       video_model: isRef() ? "Ref2VA" : "FL2VA",
       images: isRef() || editing() ? cfg.images : [],
       first: editing() ? cfg.images[0] : isPic(cfg) ? "" : cfg.first,
@@ -542,6 +579,32 @@ $("like").onclick = async () => {
   await post(selected + "/like");
   refresh();
 };
+function showPrompts(id) {
+  const c = find(id).cfg;
+  const box = $("promptVersions");
+  box.replaceChildren();
+  for (const [label, value] of [["原始提示词",c.original_prompt],["扩写后生成用词",c.prompt]]) {
+    const row = document.createElement("div"), text = document.createElement("p");
+    row.className = "between";
+    row.textContent = label;
+    text.textContent = value;
+    const copy = document.createElement("button"), use = document.createElement("button");
+    copy.textContent = "复制";
+    copy.onclick = async () => {
+      try { await navigator.clipboard.writeText(value); copy.textContent = "已复制"; }
+      catch { copy.textContent = "请手动复制"; }
+    };
+    use.textContent = "使用";
+    use.onclick = () => {
+      $("promptHistory").close();
+      reuse(id);
+      if (value === c.original_prompt) $("opt").click();
+    };
+    row.append(copy,use);
+    box.append(row,text);
+  }
+  $("promptHistory").showModal();
+}
 function reuse(id) {
   const c = find(id).cfg;
   switchType(isPic(c));
@@ -731,6 +794,7 @@ function panel(i) {
             " " +
             esc(j.error || "") +
             "</small></p>" +
+            (j.cfg.original_prompt ? `<button onclick="showPrompts('${j.id}')">提示词</button>` : "") +
             (j.state == "已完成"
               ? "<button onclick=\"play('" + j.id + "')\">查看</button>"
               : "") +

@@ -34,6 +34,7 @@
         <div id="pics"></div>
         <div class="between">
           提示词
+          <button id="stopExpansion" class="mint" hidden>取消扩写</button>
           <button id="expand" class="mint" hidden>AI 扩写</button>
           <button class="mint" id="opt">
             <i data-lucide="sparkles"></i>优化
@@ -98,9 +99,13 @@
       <div id="hw" onclick="panel(4)"></div>
       <div id="progress" onclick="panel(2)"></div>
     </footer>
+    <dialog id="promptHistory">
+      <div class="between"><h3>提示词记录</h3><button onclick="this.closest('dialog').close()">关闭</button></div>
+      <div id="promptVersions"></div>
+    </dialog>
     <dialog id="expansion" aria-labelledby="expTitle">
-      <h3 id="expTitle">H3-Image-PE · 扩写预览</h3>
-      <p>可编辑英文提示词，应用后保留当前画幅。</p>
+      <h3 id="expTitle">H3-Image-PE · 中文扩写预览</h3>
+      <p>可编辑中文提示词，应用后保留当前画幅。</p>
       <textarea id="caption" aria-label="扩写结果"></textarea>
       <div class="between"><span id="expCount"></span>
         <button onclick="this.closest('dialog').close()">取消</button>
@@ -137,6 +142,6 @@
       </form>
     </dialog>
     <script src="projects.js?v=projects-1"></script>
-    <script src="app.js?v=image-2"></script>
+    <script src="app.js?v=image-3"></script>
   </body>
 </html>
