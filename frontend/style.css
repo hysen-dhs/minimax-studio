@@ -695,3 +695,20 @@ button.danger:hover:not(:disabled) {
 #releaseList time { margin-left: 1em; font-size: .85em; font-weight: normal; color: #98a7b9; }
 #releaseList ul { margin: .6em 0 0; padding-left: 1.35em; line-height: 1.8; }
 #releaseList li::marker { color: #7893aa; }
+
+#projectSwitch { position: static; transform: none; display: flex; margin-right: auto; margin-left: 2em; }
+#project { max-width: 32vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--mint); }
+#projectSwitch::after { content: "⌄"; color: var(--mint); margin-left: .45em; }
+#projectMenu { position: fixed; margin: 0; inset: auto; width: min(21em,92vw); max-height: 65vh; overflow:auto; background: #161f2b; border: 1px solid #364556; border-radius: .8em; padding:.5em; box-shadow:0 12px 40px #0008; }
+#projectMenu button { display:block; text-align:left; padding:.65em .9em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; width:100%; }
+#projectMenu button:hover { background:#243443; color:var(--mint); }
+#projectMenu div { display:flex; border-top:1px solid var(--line); }
+#projectMenu div button:last-child { width:3em; flex-shrink:0; }
+#projectForm { width:min(32em,94vw); }
+#projectForm label { display:grid; margin:1em 0; }
+#projectForm label[hidden] { display:none; }
+#projectForm input { width:100%; padding:.75em; }
+#projectError { color:#ff9b94; }
+#saveProject { background: var(--mint); color:#10151e; padding:.6em 1.4em; border-radius:.5em; }
+article :is(video,audio) { width: min(16em,100%); max-height:8em; }
+@media(max-width:650px){ #projectSwitch { margin-left:.4em; } #project {max-width:24vw;} header #online {display:none;} }

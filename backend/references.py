@@ -20,7 +20,7 @@ def check(c, folder):
         if len(names)>limit:
             raise HTTPException(400,f'{tag} 最多 {limit} 个')
         for name in names:
-            if not re.fullmatch(r'[a-f0-9]{32}\.' + suffix,name) or not (folder/name).is_file():
+            if not re.fullmatch(r'[a-f0-9]{32}\.' + suffix,name) or not (folder(name) if callable(folder) else folder/name).is_file():
                 raise HTTPException(400,'参考素材无效或已移除，请重新添加')
         for i in re.findall(fr'<{tag} (\d+)>', c.prompt):
             if not 1<=int(i)<=len(names):

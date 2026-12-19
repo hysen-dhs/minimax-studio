@@ -4,7 +4,7 @@
     name="viewport"
     content="width=device-width,initial-scale=1"
   /><title>AIGC Studio · 视频创作</title
-  ><link rel="stylesheet" href="style.css?v=release-1" />
+  ><link rel="stylesheet" href="style.css?v=projects-1" />
   <body>
     <header>
       <b
@@ -13,9 +13,7 @@
           <path fill="#119878" d="M1 32L17 17L35 32Z" />
           <path fill="#10161c" d="M29 16h4v4h-4zm0 7h4v4h-4z" /></svg
         >AIGC Studio</b
-      ><span
-        >我的项目　 <em>/</em>　 <button id="project">山湖晨光</button></span
-      >
+      ><span id="projectSwitch"><button id="project" aria-haspopup="true">自由创作</button></span>
       <div>
         <span id="online">正在连接</span>　│　<button onclick="panel(5)">
           <i data-lucide="settings"></i>
@@ -115,7 +113,20 @@
     </dialog>
     <div id="toast" hidden></div>
     <script src="lucide.min.js"></script>
-    <script src="references.js?v=release-1"></script>
-    <script src="app.js?v=release-1"></script>
+    <script src="references.js?v=projects-1"></script>
+    <div id="projectMenu" popover></div>
+    <dialog id="projectForm">
+      <form>
+        <h2 id="projectHeading"></h2>
+        <label>项目名称<input id="projectName" maxlength="64" required autofocus></label>
+        <label><span id="pathLabel"></span><input id="projectPath" autocomplete="off"></label>
+        <small id="projectNote"></small>
+        <p id="projectError" role="alert"></p>
+        <div class="between"><button type="button" onclick="this.closest('dialog').close()">取消</button>
+          <button id="saveProject" type="submit">确定</button></div>
+      </form>
+    </dialog>
+    <script src="projects.js?v=projects-1"></script>
+    <script src="app.js?v=projects-1"></script>
   </body>
 </html>

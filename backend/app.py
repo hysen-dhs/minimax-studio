@@ -1,3 +1,5 @@
+from backend.projects import Projects, ACTIVE, safe
+from contextlib import closing, nullcontext
 from backend import references as ref
 import ctypes, re
 capacity=ctypes.c_ulonglong()
@@ -22,13 +24,21 @@ model=json.loads((S/'workflows/base.json').read_text(encoding='utf-8-sig'))['nod
 db=sqlite3.connect(S/'database/studio.db',isolation_level=None)
 db.execute('create table if not exists jobs(id text primary key,data text)')
 jobs={k:json.loads(v) for k,v in db.execute('select * from jobs order by rowid')}
+
+
 def save(j):
     jobs[j['id']]=j
+    if j.get('project') and j['state'] not in ACTIVE:
+        j.pop('pending_sync', None)
+        try:
+            with closing(projects.connect(j['project'])) as conn:
+                conn.execute('insert or replace into jobs values(?,?)',(j['id'],json.dumps(j)))
+            db.execute('delete from jobs where id=?',(j['id'],))
+            return
+        except (OSError, sqlite3.Error, HTTPException):
+            # Keep the queue row for recovery when the project disk returns.
+            j['pending_sync'] = True
     db.execute('insert into jobs values(?,?) on conflict(id) do update set data=excluded.data',(j['id'],json.dumps(j)))
-for j in jobs.values():
-    if j['state'] in ('运行中','排队中'):
-        j.update(state='已中断',error='服务重启，请检查 ComfyUI 队列后复用参数。')
-        save(j)
 from backend.version import read_release
 
 RELEASE_INFO = read_release()
@@ -68,7 +78,7 @@ def finish_image(path,target,c):
         if (w,h)!=canvas(w,h):
             path.unlink()
             return
-    path.replace(target)
+    shutil.move(path, target)
 
 def image_graph(c,prefix):
     if c['res']=='自定义':
@@ -114,6 +124,15 @@ class Config(BaseModel):
     first:str=''
     last:str=''
     source:str=''
+
+
+projects = Projects(db, R/'Projects', jobs, Config.model_validate)
+for j in jobs.values():
+    if j['state'] in ('运行中','排队中'):
+        j.update(state='已中断',error='服务重启，请检查 ComfyUI 队列后复用参数。')
+        save(j)
+
+
 def graph(c,sec,seed,first='',last='',prefix='Studio/test'):
     w,h={'480P':(864,480),'720P':(1280,704),'1080P':(1920,1088)}[c['res']]
     if c['ratio']=='9:16': w,h=h,w
@@ -177,33 +196,70 @@ async def render(j,g):
             q=(await client.get('/queue')).json()
             if not any(x[1]==pid for x in q['queue_running']+q['queue_pending']):
                 if pid not in (await client.get('/history/'+pid)).json():raise ValueError('任务已从 ComfyUI 移除')
+def reference(project, name):
+    if not re.fullmatch(r'[a-f0-9]{32}\.(png|mp4|wav)',name):
+        raise HTTPException(400,'无效参考素材')
+    folder = projects.folder(project, Path(name).suffix) if project else I
+    return safe(folder,name)
+
+
 async def produce(j):
-    c=j['cfg']; n=c['duration']; secs={20:[10,10],25:[15,10],30:[15,15]}.get(n,[n])
+    key = j.get('project')
+    if not key:
+        return await generate_output(j, j['cfg'])
+    c = j['cfg'].copy()
+    # ComfyUI only reads paths relative to its input directory.
+    import tempfile
+    with tempfile.TemporaryDirectory(dir=I) as tmp:
+        folder = Path(tmp)
+        async def stage(name):
+            if not name:
+                return ''
+            src = reference(key,name)
+            target = folder/name
+            if not target.exists():
+                await A.to_thread(shutil.copyfile, src, target)
+            return folder.name + '/' + name
+        for field in ('first','last'):
+            c[field] = await stage(c[field])
+        for field in ('images','videos','audios'):
+            c[field] = [await stage(name) for name in c[field]]
+        with tempfile.TemporaryDirectory(dir=O) as out:
+            await generate_output(j,c,folder,Path(out))
+
+
+async def generate_output(j,c,inputs=None,output=None):
+    prefix = 'Studio/' + (output.name + '/' if output else '')
+    target = output_path(j)
+    target.parent.mkdir(exist_ok=True,parents=True)
+    n=c['duration']; secs={20:[10,10],25:[15,10],30:[15,15]}.get(n,[n])
     j.update(parts=len(secs),start=time.time(),state='运行中');save(j)
     if c['mode'] in IMAGE_MODES:
         j.update(part=1,parts=1)
-        path=await render(j,image_graph(c,'Studio/'+j['id']))
-        await A.to_thread(finish_image,path,O/(j['id']+'.png'),c)
+        path=await render(j,image_graph(c,prefix+j['id']))
+        target = output_path(j)
+        await A.to_thread(finish_image,path,target,c)
         j.update(pct=100,state='已完成')
         return
     first=c['first']; clips=[]
     async def tail(p,k):
         name=j['id']+str(k)+'.png'
-        await runff('-sseof','-0.5','-i',p,'-update','1',I/name)
-        return name
+        await runff('-sseof','-0.5','-i',p,'-update','1',(inputs or I)/name)
+        return inputs.name + '/' + name if inputs else name
     if c['source']:
-        prev=O/(c['source']+'.mp4'); clips.append(prev); first=await tail(prev,0)
+        prev=output_path(jobs[c['source']]); clips.append(prev); first=await tail(prev,0)
     for k,sec in enumerate(secs):
         if j.get('cancel'):return
         j.update(part=k+1,pid='')
-        path=await render(j,graph(c,sec,c['seed']+k,first,c['last'] if k==len(secs)-1 else '','Studio/parts/'+j['id']+'_'+str(k)))
-        clip=O/'parts'/(j['id']+str(k)+'.mp4')
+        path=await render(j,graph(c,sec,c['seed']+k,first,c['last'] if k==len(secs)-1 else '',prefix+'parts/'+j['id']+'_'+str(k)))
+        clip=(output or O/'parts')/(j['id']+str(k)+'.mp4')
         await runff('-i',path,'-t',sec,'-c:v','libx264','-crf','16','-pix_fmt','yuv420p','-c:a','aac','-af','afade=t=in:d=0.04,afade=t=out:st='+str(sec-.04)+':d=0.04',clip)
         clips.append(clip)
         if k+1<len(secs):first=await tail(clip,k+1)
-    listing=S/'temp'/(j['id']+'.txt')
-    listing.write_text(''.join("file '"+p.as_posix()+"'\n" for p in clips))
-    await runff('-f','concat','-safe',0,'-i',listing,'-c','copy','-movflags','+faststart',O/(j['id']+'.mp4'))
+    listing=(output or S/'temp')/(j['id']+'.txt')
+    listing.write_text(''.join("file '"+p.as_posix().replace("'", "'\\''")+"'\n" for p in clips))
+    target=output_path(j)
+    await runff('-f','concat','-safe',0,'-i',listing,'-c','copy','-movflags','+faststart',target)
     j.update(pct=100,state='已完成')
 last_kind=None
 async def release():
@@ -254,16 +310,23 @@ async def local(req:Request,next):
     host=req.headers.get('host')
     if host not in ('127.0.0.1:8888','localhost:8888') or req.headers.get('origin','http://'+host)!='http://'+host or (req.method=='POST' and req.headers.get('x-studio')!='1'):return JSONResponse({},403)
     response=await next(req)
-    if req.url.path in ('/','/index.html','/app.js','/references.js','/style.css'):
+    if req.url.path in ('/','/index.html','/app.js','/references.js','/projects.js','/style.css'):
         response.headers['Cache-Control']='no-cache, must-revalidate'
     return response
 def output_path(j):
-    return O/(j['id']+('.png' if j['cfg']['mode'] in IMAGE_MODES else '.mp4'))
+    suffix = '.png' if j['cfg']['mode'] in IMAGE_MODES else '.mp4'
+    folder = projects.folder(j['project'],suffix,True) if j.get('project') else O
+    return safe(folder,j['id']+suffix)
 
 def missing(j):
     return j['state']=='已完成' and not output_path(j).is_file()
 
 def remove_work(j,record_only):
+    with (closing(projects.connect(j['project'])) if j.get('project') else nullcontext(db)) as conn:
+        return delete_record(j,record_only,conn)
+
+
+def delete_record(j,record_only,db):
     key=j['id']
     if j['state']!='已完成' or len(key)!=32 or not key.isalnum():
         raise HTTPException(409,'仅可删除已完成的作品')
@@ -278,7 +341,7 @@ def remove_work(j,record_only):
     try:
         db.execute('BEGIN')
         if path.is_file():
-            staged=path.rename(O/('.deleting-'+key+'-'+uid()))
+            staged=path.rename(path.parent/('.deleting-'+key+'-'+uid()))
         db.execute('DELETE FROM jobs WHERE id=?',(key,))
         db.commit()
     except (OSError,sqlite3.Error):
@@ -294,36 +357,100 @@ def remove_work(j,record_only):
     del jobs[key]
     return True
 
+class ProjectRequest(BaseModel):
+    id:str=''
+    name:str=''
+    path:str=''
+
+
+@api.get('/api/projects')
+async def recent_projects():
+    return dict(default=str(projects.default), items=[
+        v for v in reversed(projects.entries.values()) if v['recent']])
+
+
+@api.post('/api/projects/{op}')
+async def manage_project(op:str, c:ProjectRequest):
+    try:
+        if op == 'create':
+            return projects.create(c.name,c.path)
+        if op == 'open':
+            return projects.open(c.path)
+        return projects.manage(op,c.id,c.name)
+    except (OSError,sqlite3.Error,ValueError,KeyError,TypeError):
+        raise HTTPException(409,'请检查项目目录、项目文件和读写权限')
+
+
 @api.get('/api/state')
-async def state():
+async def state(project:str=''):
+    if project:
+        projects.root(project)
+        for row in list(jobs.values()):
+            if row.get('project') == project and row.pop('pending_sync',False):
+                save(row)
+                if row.get('pending_sync'):
+                    raise HTTPException(409,'等待项目磁盘恢复')
+        projects.load(project)
+    def inputs(suffix):
+        folder = projects.folder(project,suffix) if project else I
+        files = [p for p in folder.glob('*'+suffix) if re.fullmatch('[a-f0-9]{32}',p.stem)
+                 and p.is_file() and not p.is_symlink()]
+        return [p.name for p in sorted(files,key=lambda p:p.stat().st_mtime,reverse=True)]
+    visible = sorted((j for j in jobs.values() if j.get('project','')==project),
+                     key=lambda j:j.get('created',0), reverse=True)
+    queue = [dict(id=j['id'],state=j['state'],pct=j.get('pct',0),part=j.get('part'),
+                  start=j.get('start'),parts=j.get('parts'),total=j.get('total'),ordinal=j.get('ordinal'),
+                  project=j.get('project',''),cfg=dict(mode=j['cfg']['mode']),
+                  owner=projects.entries.get(j.get('project'),{}).get('name','自由创作'))
+             for j in jobs.values() if j['state'] in ACTIVE]
     ram=psutil.virtual_memory()
-    return dict(**status,image_ready=ready(),cpu=psutil.cpu_percent(),ram=[round((ram.total-ram.available)/2**30,1),round(capacity.value/2**20) or round(ram.total/2**30)],free=round(shutil.disk_usage(S).free/2**30,1),jobs=list(reversed(jobs.values())),assets=sorted([p.name for p in I.glob('*.png') if len(p.stem)==32],key=lambda x:(I/x).stat().st_mtime,reverse=True))
+    return dict(
+        **status, image_ready=ready(), cpu=psutil.cpu_percent(),
+        ram=[round((ram.total-ram.available)/2**30,1),round(capacity.value/2**20) or round(ram.total/2**30)],
+        free=round(shutil.disk_usage(projects.root(project) if project else S).free/2**30,1),
+        jobs=visible, queue=queue, assets=inputs('.png'), videos=inputs('.mp4'), audios=inputs('.wav'),
+    )
+
+
 @api.post('/api/upload')
-async def upload(file:UploadFile):
+async def upload(file:UploadFile,project:str=''):
     if file.size>25000000:raise HTTPException(413,'图片不能超过 25 MB')
     name=uid()+'.png'
     try:
         im=Image.open(file.file)
         if im.width*im.height>40000000:raise ValueError()
-        ImageOps.exif_transpose(im).convert('RGB').save(I/name)
+        ImageOps.exif_transpose(im).convert('RGB').save((projects.folder(project,'.png',create=True) if project else I)/name)
+    except HTTPException:raise
     except Exception:raise HTTPException(400,'请选择有效图片，最多 4000 万像素')
     return name
 @api.post('/api/reference/{kind}')
-async def upload_reference(kind:Literal['videos','audios'],file:UploadFile):
-    return await ref.prepare(file,kind,I,ff)
+async def upload_reference(kind:Literal['videos','audios'],file:UploadFile,project:str=''):
+    folder = projects.folder(project,'.mp4' if kind=='videos' else '.wav',create=True) if project else I
+    return await ref.prepare(file,kind,folder,ff)
 @api.get('/media/{name}')
-async def media(name:str):
+@api.get('/projects/{project}/media/{name}')
+async def media(name:str,project:str=''):
+    if project:
+        path = reference(project,name)
+        if not path.is_file():
+            path = safe(projects.folder(project,path.suffix,True),name)
+        if not path.is_file():
+            raise HTTPException(404)
+        return FileResponse(path)
     p=((I if (I/name).is_file() else O)/name).resolve()
     if p.parent not in (I,O) or p.suffix not in ('.mp4','.png','.wav') or not p.stem.isalnum() or not p.is_file():raise HTTPException(404)
     return FileResponse(p)
 @api.post('/api/jobs')
-async def submit(c:Config):
+async def submit(c:Config,project:str=''):
+    if project:
+        projects.root(project)
+        projects.load(project)
     if not status['online']:raise HTTPException(503,'ComfyUI 未就绪')
     if not c.prompt.strip():raise HTTPException(400,'请输入提示词')
     image=c.mode in IMAGE_MODES
     if c.video_model=='Ref2VA':
         if c.mode!='参考生视频' or c.source:raise HTTPException(400,'参考生视频请使用参考素材，原片续写请选择 FL2VA')
-        ref.check(c,I)
+        ref.check(c,lambda name:reference(project,name))
         for group,name in [('diffusion_models',ref.UNET),('loras',ref.TURBO if c.speed=='超极速' else None)]:
             if name and not (R/'models'/group/name).is_file():raise HTTPException(409,'Ref2VA 权重缺失')
         c.first=c.last=''
@@ -347,15 +474,26 @@ async def submit(c:Config):
         if c.mode=='文生图':c.first=''
     if c.source:
         old=jobs.get(c.source)
-        if not old or missing(old) or old['cfg']['mode'] in IMAGE_MODES or old['state']!='已完成':raise HTTPException(400,'原视频不可用')
+        if not old or old.get('project','')!=project or missing(old) or old['cfg']['mode'] in IMAGE_MODES or old['state']!='已完成':raise HTTPException(400,'原视频不可用')
         c.ratio,c.res=old['cfg']['ratio'],old['cfg']['res']
         c.first=c.last=''
     else:
         if c.mode=='文生视频':c.first=''
         if c.mode!='首尾帧':c.last=''
         for v in ([c.first,c.last] if c.mode=='首尾帧' else c.images if c.mode=='图片编辑' else [c.first] if c.mode=='图生视频' else []):
-            if v.endswith('.png') and v[:-4].isalnum() and (O/v).is_file() and not (I/v).exists():shutil.copyfile(O/v,I/v)
-            if not v.endswith('.png') or not v[:-4].isalnum() or not (I/v).is_file():raise HTTPException(400,'请先上传所需画面')
+            if project:
+                dest=reference(project,v)
+                source=safe(projects.folder(project,'.png',True),v)
+                if source.is_file() and not dest.exists():
+                    dest.parent.mkdir(parents=True,exist_ok=True)
+                    shutil.copyfile(source,dest)
+                if not v.endswith('.png') or not dest.is_file():
+                    raise HTTPException(400,'当前项目缺少参考图片')
+                continue
+            if v.endswith('.png') and v[:-4].isalnum() and (O/v).is_file() and not (O/v).is_symlink() and not (I/v).exists():shutil.copyfile(O/v,I/v)
+            if not v.endswith('.png') or not v[:-4].isalnum() or not (I/v).is_file() or (I/v).is_symlink():raise HTTPException(400,'请先上传所需画面')
+    if c.mode not in ('首尾帧','图生视频','图片编辑'):
+        c.first=''
     if not image:c.steps={'极速':8,'超极速':4}.get(c.speed,c.steps)
     count=c.quantity
     if c.seed>=0 and c.seed+count>2**48:raise HTTPException(400,'递增种子超出范围，请降低起始种子')
@@ -368,7 +506,7 @@ async def submit(c:Config):
         seeds.add(seed)
         cfg=c.model_dump()
         cfg.update(seed=seed,quantity=1)
-        rows.append(dict(id=uid(),cfg=cfg,state='排队中',pct=0,created=time.time(),
+        rows.append(dict(id=uid(),project=project,cfg=cfg,state='排队中',pct=0,created=time.time(),
                          batch=batch,ordinal=i+1,total=count))
     db.execute('BEGIN')
     try:
@@ -380,9 +518,10 @@ async def submit(c:Config):
     jobs.update((r['id'],r) for r in rows)
     return rows[0]
 @api.post('/api/{id}/{op}')
-async def action(id:str,op:str):
+async def action(id:str,op:str,project:str=''):
     j=jobs.get(id)
-    if not j:raise HTTPException(404)
+    if j and j.get('pending_sync'):raise HTTPException(409,'等待项目磁盘恢复')
+    if not j or j.get('project','')!=project:raise HTTPException(404)
     if op in ('delete','forget'):return remove_work(j,op=='forget')
     if op=='like':j['liked']=not j.get('liked')
     elif op=='cancel':

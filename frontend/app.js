@@ -287,7 +287,7 @@ function draw() {
         k +
         "';panel(6)\">" +
         (cfg[k]
-          ? '<img src="/media/' + cfg[k] + '">'
+          ? '<img src="' + mediaRoot + cfg[k] + '">'
           : "+ " + (pic ? "参考图" : k == "first" ? "首帧" : "尾帧")) +
         "</button>",
     )
@@ -356,12 +356,6 @@ $("opt").onclick = () => {
   }
   draw();
 };
-$("project").textContent = localStorage.project || "山湖晨光";
-$("project").onclick = () => {
-  let v = window.prompt("工作区名称", $("project").textContent);
-  if (v?.trim())
-    $("project").textContent = localStorage.project = v.trim().slice(0, 24);
-};
 function toast(t) {
   clearTimeout(timer);
   $("toast").hidden = false;
@@ -370,7 +364,7 @@ function toast(t) {
 }
 async function post(path, body = {}) {
   let form = body instanceof FormData,
-    r = await fetch("/api/" + path, {
+    r = await fetch("/api/" + path + scopeQuery, {
       method: "POST",
       headers: {
         "X-Studio": "1",
@@ -445,7 +439,7 @@ $("extend").onclick = async () => {
     const id=selected,pic=picId(id), k=pic?"images":"videos";
     if(importing)return;
     try{
-      const r=await fetch("/media/"+id+ext(id));
+      const r=await fetch(mediaRoot+id+ext(id));
       if(!r.ok)throw Error("作品文件不可用");
       if(!isRef())return;
       const blob=await r.blob();
@@ -471,7 +465,7 @@ $("download").onclick = () => {
     fallback = "H3-" + id;
   function download(name) {
     const a = document.createElement("a");
-    a.href = "/media/" + id + suffix;
+    a.href = mediaRoot + id + suffix;
     a.download = name + suffix;
     a.click();
   }
@@ -535,8 +529,8 @@ function play(id, closePanel = true) {
   $("download").lastChild.nodeValue = picId(id) ? "下载图片" : "下载视频";
   updateExtend();
   $("player").innerHTML = picId(id)
-    ? '<img style="object-fit:contain" src="/media/' + id + '.png">'
-    : '<video controls autoplay muted playsinline src="/media/' +
+    ? '<img style="object-fit:contain" src="' + mediaRoot + id + '.png">'
+    : '<video controls autoplay muted playsinline src="' + mediaRoot +
       id +
       '.mp4"></video>';
   if (closePanel) $("dialog").close();
@@ -560,10 +554,10 @@ function gallery() {
           '" onclick="play(\'' +
           j.id +
           (picId(j.id)
-            ? '\')"><img style="width:100%;height:100%;object-fit:cover" src="/media/' +
+            ? '\')"><img style="width:100%;height:100%;object-fit:cover" src="' + mediaRoot +
               j.id +
               '.png"><span>'
-            : '\')"><video muted preload="metadata" src="/media/' +
+            : '\')"><video muted preload="metadata" src="' + mediaRoot +
               j.id +
               '.mp4#t=0.1"></video><span>') +
           resLabel(j.cfg) +
@@ -649,7 +643,7 @@ function panel(i) {
       data.assets
         .map(
           (n) =>
-            '<div><img src="/media/' +
+            '<div><img src="' + mediaRoot +
             n +
             '"><button onclick="' +
             (i == 1
@@ -659,9 +653,18 @@ function panel(i) {
             n +
             "')\">" +
             (i == 1 ? "用作首帧" : "选择图片") +
-            "</button></div>",
+            "</button>" +
+            (i === 1 ? "<button onclick=\"useReference('images','" + n + "')\">用于 Ref2VA</button>" : "") +
+            "</div>",
         )
         .join("");
+  if (i === 1) {
+    for (const [kind,tag] of [["videos","video"],["audios","audio"]]) {
+      for (const name of data[kind] || []) {
+        body += `<div><${tag} controls preload="metadata" src="${mediaRoot}${name}"></${tag}><button onclick="useReference('${kind}','${name}')">用于 Ref2VA</button></div>`;
+      }
+    }
+  }
   if (i == 2 || i == 3)
     body =
       data.jobs
@@ -704,18 +707,29 @@ function panel(i) {
             "</div>",
         )
         .join("") || "<p>暂无任务</p>";
+  if (i === 2 && data.queue?.length) {
+    body = data.queue.map(j => {
+      const current = j.project === projectId;
+      const task = current && find(j.id);
+      const label = task ? esc(task.cfg.prompt.slice(0,60)) : "切换至该项目查看详情";
+      const cancelButton = current ? "<button onclick=\"cancel('" + j.id + "')\">取消</button>" : "";
+      return "<div><p>" + esc(j.owner) + " · " + esc(j.cfg.mode) + " · " + esc(j.state) +
+        "<br><small>" + label + "</small></p>" + cancelButton + "</div>";
+    }).join("");
+  }
   if (i == 4)
     body =
       "<p>" +
       esc($("hw").innerText) +
-      "</p><p>F 盘剩余 " +
+      "</p><p>当前存储盘剩余 " +
       data.free +
       " GB</p><p>服务状态 · " +
       $("online").textContent +
       '</p><button id="free">释放模型缓存</button>';
   if (i == 5)
     body =
-      '<p>H3 视频 FP8 · 图片 INT8</p><a href="http://127.0.0.1:8188" target="_blank">打开 ComfyUI ↗</a><p>输出目录　F:/AIGC/output/Studio</p><label>字号比例<input type="range" min="85" max="125" value="' +
+      '<p>H3 视频 FP8 · 图片 INT8</p><a href="http://127.0.0.1:8188" target="_blank">打开 ComfyUI ↗</a><p>输出目录　' +
+      esc(workspace ? workspace.path + "/生成结果" : "F:/AIGC/output/Studio") + '</p><label>字号比例<input type="range" min="85" max="125" value="' +
       (localStorage.scale || 100) +
       '" oninput="scale(this.value)"></label>';
   $("content").innerHTML = body;
@@ -749,12 +763,17 @@ async function refresh() {
   try {
     let old = done()[0],
       before = data.jobs.map((j) => [j.id, j.state].join()).join("|");
-    data = await (await fetch("/api/state", { cache: "no-store" })).json();
+    const response = await fetch("/api/state" + scopeQuery, {cache:"no-store"});
+    if (!response.ok) {
+      if (projectId && data.online !== false) toast("项目暂不可用，请检查项目目录和磁盘");
+      throw Error();
+    }
+    data = await response.json();
     availability();
     let g = data.gpu,
       r = data.ram,
-      run = data.jobs.find((j) => j.state == "运行中"),
-      q = data.jobs.filter((j) => j.state == "排队中").length;
+      run = (data.queue || data.jobs).find((j) => j.state == "运行中"),
+      q = (data.queue || data.jobs).filter((j) => j.state == "排队中").length;
     $("online").className = data.online ? "on" : "";
     $("online").textContent = data.online ? "本地服务在线" : "引擎连接中";
     $("badge").textContent = q;
@@ -791,7 +810,12 @@ async function refresh() {
           "</span>",
       )
       .join("");
-    let pct = run?.pct || 0;
+    const pct = Number.isFinite(run?.pct) ? Math.max(0, Math.min(100, run.pct)) : 0;
+    const start = run?.start ?? (run && find(run.id)?.start);
+    const elapsed = Date.now() / 1000 - start;
+    const remaining = pct > 0 && Number.isFinite(start) && start > 0 && elapsed >= 0
+      ? time(elapsed * (100 - pct) / pct)
+      : "估算中";
     $("progress").innerHTML =
       "<span>" +
       icon(run ? "loader" : "circle-check") +
@@ -810,9 +834,7 @@ async function refresh() {
       (run
         ? pct +
           "%　剩余 " +
-          (pct
-            ? time(((Date.now() / 1000 - run.start) * (100 - pct)) / pct)
-            : "估算中")
+          remaining
         : "") +
       "<span>" +
       icon("layers") +
@@ -838,6 +860,7 @@ async function refresh() {
     busy = false;
   }
 }
+initProjects();
 document.querySelector("#view h2").lastChild.nodeValue = "作品预览";
 draw();
 gallery();

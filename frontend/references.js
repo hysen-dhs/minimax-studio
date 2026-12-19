@@ -124,7 +124,7 @@ function drawRefs() {
       const media = document.createElement(
         k === "images" ? "img" : k === "videos" ? "video" : "audio",
       );
-      media.src = "/media/" + encodeURIComponent(name);
+      media.src = mediaRoot + encodeURIComponent(name);
       if (k !== "images") {
         media.controls = true;
         media.preload = "metadata";

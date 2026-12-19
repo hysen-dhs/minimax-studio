@@ -1,6 +1,6 @@
 # MiniMax Studio
 
-**当前版本：v1.1.0**
+**当前版本：v1.2.0**
 
 [更新日志](CHANGELOG.md) · [版本号](VERSION)
 
@@ -25,10 +25,14 @@
 3. 每批可提交 1–32 份，种子 -1 表示随机。成品自动保存到父目录的 output/Studio。通过界面删除可同步清理历史。备份时同时保存 database、父目录的 input/Studio 和 output/Studio。
 4. 等待任务完成或取消，再运行父目录的 Stop-Studio.cmd。关闭浏览器不会停止服务，ComfyUI 需单独停止。
 
+## 通用项目管理（v1.2.0）
+
+点击顶部「自由创作」可新建、打开或切换项目。仅需填写名称，可指定存放位置。切回自由创作即退出项目。项目重命名保留目录名，从最近列表移除保留所有文件。草稿存于当前浏览器，项目历史和媒体保存在项目目录。详见[开发记录](docs/AIGC-Studio-开发记录.md)。
+
 ## 仓库导航
 
 - [开发与测试](CONTRIBUTING.md) · [Agent 约定](AGENTS.md) · [项目 Skill](.agents/README.md)
-- [文档规范](docs/documentation.md) · [开发记录](docs/AIGC-Studio-开发记录.md) · [发版记录](CHANGELOG.md)
+- [开发路线图](docs/roadmap.md) · [文档规范](docs/documentation.md) · [开发记录](docs/AIGC-Studio-开发记录.md) · [发版记录](CHANGELOG.md)
 
 本机部署、硬件与性能记录存放在父目录的 docs 中。
 
