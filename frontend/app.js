@@ -6,6 +6,7 @@ const $ = (id) => document.getElementById(id),
       .replaceAll("&", "&amp;")
       .replaceAll("<", "&lt;")
       .replaceAll(">", "&gt;");
+let expanding = false;
 let data = { jobs: [], assets: [] },
   selected = "",
   view = -1,
@@ -212,8 +213,13 @@ function drawQuantity() {
 const validQty = () =>
   Number.isInteger(quantity) && quantity >= 1 && quantity <= 32;
 function availability() {
-  const blocked = isPic(cfg) && !data.image_ready;
-  $("generate").disabled = blocked || importing || !!sizeError() || !validQty();
+  const blocked = isPic(cfg) && !(cfg.image_model === "BF16" ? data.bf16_ready : data.image_ready);
+  const busy = expanding || data.pe_busy;
+  $("expand").hidden = cfg.mode !== "文生图";
+  $("expand").disabled = !!busy || !data.pe_ready;
+  $("expand").textContent = busy ? "扩写中…" : "AI 扩写";
+  $("expand").title = data.pe_ready ? "27B 本地扩写，预览后应用" : "PE 权重或工作流未就绪";
+  $("generate").disabled = !!busy || blocked || importing || !!sizeError() || !validQty();
   $("generate").lastChild.nodeValue = blocked
     ? "图片权重未就绪"
     : isPic(cfg)
@@ -330,6 +336,36 @@ function choose(k, i) {
 }
 $("prompt").oninput = () => {
   $("count").textContent = $("prompt").value.length + " / 2000";
+};
+$("expand").onclick = async () => {
+  const p = $("prompt"), before = p.value, result = $("caption");
+  if (!before.trim()) return toast("先输入画面描述");
+  expanding = true;
+  availability();
+  try {
+    const reply = await post("expand", { prompt: before });
+    if (cfg.mode !== "文生图" || p.value !== before)
+      return toast("输入已改变，已保留当前内容");
+    result.value = reply.prompt;
+    result.oninput = () => {
+      $("expCount").textContent = result.value.length + " / 2000";
+      $("applyCaption").disabled = !result.value.trim() || result.value.length > 2000;
+    };
+    result.oninput();
+    $("applyCaption").onclick = () => {
+      original = before;
+      optimized = p.value = result.value.trim();
+      p.oninput();
+      $("expansion").close();
+      toast("已应用，点击优化可撤销");
+    };
+    $("expansion").showModal();
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    expanding = false;
+    availability();
+  }
 };
 $("opt").title = "本地模板润色，可撤销";
 let original, optimized;
@@ -679,7 +715,7 @@ function panel(i) {
             resLabel(j.cfg) +
             " · " +
             (isPic(j.cfg)
-              ? j.cfg.mode +
+              ? j.cfg.mode + " · " + (j.cfg.image_model || "INT8") +
                 (j.total > 1 ? " " + j.ordinal + "/" + j.total + " 张" : "")
               : (j.cfg.video_model || "FL2VA") +
                 " · " +
@@ -728,7 +764,7 @@ function panel(i) {
       '</p><button id="free">释放模型缓存</button>';
   if (i == 5)
     body =
-      '<p>H3 视频 FP8 · 图片 INT8</p><a href="http://127.0.0.1:8188" target="_blank">打开 ComfyUI ↗</a><p>输出目录　' +
+      '<p>H3 视频 FP8 · 图片 INT8 / BF16</p><a href="http://127.0.0.1:8188" target="_blank">打开 ComfyUI ↗</a><p>输出目录　' +
       esc(workspace ? workspace.path + "/生成结果" : "F:/AIGC/output/Studio") + '</p><label>字号比例<input type="range" min="85" max="125" value="' +
       (localStorage.scale || 100) +
       '" oninput="scale(this.value)"></label>';

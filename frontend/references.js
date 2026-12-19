@@ -47,14 +47,22 @@ function changeVideoModel(value) {
 function modelOptions(pic) {
   const model = $("model");
   model.replaceChildren();
-  if (pic) model.add(new Option("MiniMax H3-Image · INT8", "image"));
+  if (pic) {
+    model.add(new Option("MiniMax H3-Image · INT8", "INT8"));
+    model.add(new Option("MiniMax H3-Image · BF16", "BF16"));
+    model.value = cfg.image_model || "INT8";
+  }
   else {
     model.add(new Option("FL2VA · 文本 / 首尾帧", "FL2VA"));
     model.add(new Option("Ref2VA · 多模态参考", "Ref2VA"));
     model.value = cfg.video_model || "FL2VA";
   }
-  model.disabled = pic || importing;
-  model.onchange = () => changeVideoModel(model.value);
+  model.disabled = importing;
+  model.onchange = () => {
+    if (!pic) return changeVideoModel(model.value);
+    cfg.image_model = model.value;
+    availability();
+  };
 }
 function insertTag(t) {
   const p = $("prompt");

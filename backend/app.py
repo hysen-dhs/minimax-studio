@@ -56,9 +56,47 @@ uid=lambda:uuid.uuid4().hex
 IMAGE_MODES=('文生图','图片编辑')
 IMAGE_SIZES={'1K':(1344,768,1024),'2K':(2688,1504,2048),'4K':(4096,2304,4096)}
 weights=json.loads((R/'models/h3i.json').read_text(encoding='utf8'))['siblings']
-required={R/'models'/x['rfilename']:x['size'] for x in weights if any(k in x['rfilename'] for k in ('image_pruned_int8','image_vae_fp16','h3_nvfp4_awq'))}
-def ready():
-    return len(required)==3 and all(p.is_file() and p.stat().st_size==n for p,n in required.items())
+IMAGE_FILES = {
+    'INT8': 'minimax_h3_image_pruned_int8_convrot.safetensors',
+    'BF16': 'minimax_h3_image_pruned_bf16.safetensors',
+}
+PE_FILE = 'qwen3.8_27b_minimax_h3_image_pe_w4a8_gptq.safetensors'
+PE_FLOW = R/'workflows/H3-Image-PE-27B.api.json'
+sizes = {x['rfilename']: x['size'] for x in weights}
+pe_busy = False
+
+def installed(name):
+    path = R/'models'/name
+    return path.is_file() and path.stat().st_size == sizes.get(name)
+
+def ready(variant='INT8'):
+    return all(installed(name) for name in (
+        'diffusion_models/'+IMAGE_FILES[variant], 'vae/minimax_h3_image_vae_fp16.safetensors',
+        'text_encoders/'+model['clip_name']))
+
+def pe_ready():
+    return PE_FLOW.is_file() and installed('text_encoders/'+PE_FILE)
+
+def pe_graph(prompt):
+    template = json.loads(PE_FLOW.read_text(encoding='utf-8-sig'))['2']['inputs']
+    prefix, marker, _ = template['prompt'].rpartition('\ninput_text:')
+    if not marker:
+        raise ValueError('扩写模板格式错误')
+    return {
+        '1': dict(class_type='CLIPLoader',inputs=dict(clip_name=PE_FILE,type='minimax',device='default')),
+        '2': dict(class_type='TextGenerateV2',inputs=dict(clip=['1',0],sampling_mode='off',
+            max_length=4096,thinking=True,use_default_template=True,system_prompt=template['system_prompt'],
+            prompt=prefix+marker+' '+prompt+'\noutput_text:')),
+        '3': dict(class_type='PreviewAny',inputs=dict(source=['2',0])),
+    }
+
+def caption(outputs):
+    raw = outputs['3']['text'][0].rsplit('</think>',1)[-1].strip()
+    value = json.loads(raw)['expanded_caption']
+    if not isinstance(value,str) or not value.strip() or '<think' in value:
+        raise ValueError('扩写结果无效')
+    return value.strip()
+
 def canvas(w,h):
     if not (512<=w<=8192 and 512<=h<=8192):
         raise HTTPException(400,'宽高各需 512–8192 像素')
@@ -91,7 +129,7 @@ def image_graph(c,prefix):
     def node(i,t,**kw):
         g[str(i)]={'class_type':t,'inputs':kw}
         return [str(i),0]
-    m=node(1,'UNETLoader',unet_name='minimax_h3_image_pruned_int8_convrot.safetensors',weight_dtype='default')
+    m=node(1,'UNETLoader',unet_name=IMAGE_FILES[c.get('image_model','INT8')],weight_dtype='default')
     clip=node(2,'CLIPLoader',clip_name=model['clip_name'],type='minimax',device='default')
     vae=node(3,'VAELoader',vae_name='minimax_h3_image_vae_fp16.safetensors')
     refs={}
@@ -107,6 +145,7 @@ def image_graph(c,prefix):
 
 class Config(BaseModel):
     prompt:str=Field(min_length=1,max_length=2000)
+    image_model:Literal['INT8','BF16']='INT8'
     video_model:Literal['FL2VA','Ref2VA']='FL2VA'
     images:list[str]=Field(default_factory=list)
     videos:list[str]=Field(default_factory=list)
@@ -185,6 +224,7 @@ async def render(j,g):
             h=(await client.get('/history/'+pid)).json().get(pid)
             if h:
                 if not h['status']['completed']:raise ValueError('生成中断，查看 ComfyUI 日志')
+                if '149' not in g:return caption(h['outputs'])
                 for group in h['outputs']['149'].values():
                     if isinstance(group,list):
                         for x in group:
@@ -266,8 +306,35 @@ async def release():
     q=(await client.get('/queue')).raise_for_status().json()
     if q['queue_pending'] or q['queue_running']:raise HTTPException(409,'ComfyUI 正在执行任务')
     (await client.post('/free',json={'unload_models':True,'free_memory':True})).raise_for_status()
+class Expansion(BaseModel):
+    prompt:str=Field(min_length=1,max_length=2000)
+
+@api.post('/api/expand')
+async def expand(body:Expansion):
+    global pe_busy,last_kind
+    if not body.prompt.strip():raise HTTPException(400,'请输入提示词')
+    if not pe_ready():raise HTTPException(409,'请检查 PE 权重和扩写工作流')
+    if not status['online']:raise HTTPException(503,'ComfyUI 未就绪')
+    if pe_busy or any(j['state'] in ACTIVE for j in jobs.values()):
+        raise HTTPException(409,'请等待当前任务完成')
+    pe_busy=True
+    try:
+        graph=pe_graph(body.prompt.strip())
+        if last_kind!='pe':
+            await release()
+            last_kind='pe'
+        task=dict(id=uid(),part=1,parts=1)
+        return dict(prompt=await render(task,graph))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(502,'扩写失败，请检查 PE 工作流和 ComfyUI 日志') from exc
+    finally:
+        pe_busy=False
+
 @api.post('/api/free')
 async def manual_free():
+    if pe_busy:raise HTTPException(409,'正在扩写提示词')
     if any(j['state'] in ('运行中','排队中') for j in jobs.values()):raise HTTPException(409,'请等待队列清空')
     await release()
     return True
@@ -278,7 +345,7 @@ async def worker():
         j=next((x for x in jobs.values() if x['state']=='排队中'),None)
         if not j:continue
         try:
-            kind='image' if j['cfg']['mode'] in IMAGE_MODES else j['cfg'].get('video_model','FL2VA')
+            kind=j['cfg'].get('image_model','INT8') if j['cfg']['mode'] in IMAGE_MODES else j['cfg'].get('video_model','FL2VA')
             if kind!=last_kind:
                 while True:
                     try:
@@ -405,7 +472,7 @@ async def state(project:str=''):
              for j in jobs.values() if j['state'] in ACTIVE]
     ram=psutil.virtual_memory()
     return dict(
-        **status, image_ready=ready(), cpu=psutil.cpu_percent(),
+        **status, image_ready=ready(), bf16_ready=ready('BF16'), pe_ready=pe_ready(), pe_busy=pe_busy, cpu=psutil.cpu_percent(),
         ram=[round((ram.total-ram.available)/2**30,1),round(capacity.value/2**20) or round(ram.total/2**30)],
         free=round(shutil.disk_usage(projects.root(project) if project else S).free/2**30,1),
         jobs=visible, queue=queue, assets=inputs('.png'), videos=inputs('.mp4'), audios=inputs('.wav'),
@@ -442,6 +509,7 @@ async def media(name:str,project:str=''):
     return FileResponse(p)
 @api.post('/api/jobs')
 async def submit(c:Config,project:str=''):
+    if pe_busy:raise HTTPException(409,'正在扩写提示词')
     if project:
         projects.root(project)
         projects.load(project)
@@ -467,7 +535,7 @@ async def submit(c:Config,project:str=''):
     if image!=(c.res in IMAGE_SIZES or c.res=='自定义'):raise HTTPException(400,'分辨率不匹配')
     if image:
         if c.res=='自定义':canvas(c.width,c.height)
-        if not ready():raise HTTPException(409,'图片模型尚未就绪')
+        if not ready(c.image_model):raise HTTPException(409,'图片模型尚未就绪')
         c.source=c.last=''
         c.steps=6
         c.speed='标准'

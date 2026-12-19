@@ -22,7 +22,7 @@ const { chromium } = require("playwright-core"),
       r.fulfill({
         json: {
           online: true,
-          image_ready: true,
+          image_ready: true, bf16_ready: true, pe_ready: true,
           ram: [12, 48],
           assets: [],
           gpu: [],
@@ -38,6 +38,7 @@ const { chromium } = require("playwright-core"),
       sent = r.request().postDataJSON();
       return r.fulfill({ json: {} });
     });
+    await p.route("**/api/expand", r => r.fulfill({ json: { prompt: "A blue vase." } }));
     await p.goto("http://127.0.0.1:18888");
     await p.locator("#recent img").waitFor({ timeout: 5000 });
     await p.locator("#reuse").click();
@@ -45,11 +46,26 @@ const { chromium } = require("playwright-core"),
     await p.locator("#generate").click();
     await p.waitForTimeout(250);
     assert.equal(sent.mode, "文生图");
+    assert.equal(await p.inputValue("#model"), "INT8");
+    await p.selectOption("#model","BF16");
+    await p.click("#expand");
+    await p.waitForSelector("#caption");
+    assert.equal(await p.inputValue("#prompt"), "test");
+    await p.fill("#caption", "x".repeat(2001));
+    assert(await p.isDisabled("#applyCaption"));
+    await p.keyboard.press("Escape");
+    assert.equal(await p.inputValue("#prompt"), "test");
+    await p.click("#expand");
+    await p.click("#applyCaption");
+    assert.equal(await p.inputValue("#prompt"), "A blue vase.");
+    await p.click("#opt");
+    assert.equal(await p.inputValue("#prompt"), "test");
     p.setDefaultTimeout(4000);
     await p.getByText("4张", { exact: true }).click();
     await p.locator("#generate").click();
     await p.waitForTimeout(200);
     assert.equal(sent.quantity, 4);
+    assert.equal(sent.image_model,"BF16");
     await p.locator("#quantity").getByText("自定义").click();
     await p.locator("#qtyInput").fill("33");
     assert(await p.locator("#generate").isDisabled());

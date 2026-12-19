@@ -26,7 +26,7 @@ if 'stop' in sys.argv:
             if 'backend.app:api' in p.cmdline() and Path(p.cwd())==root:
                 import json
                 state=json.load(urllib.request.urlopen(base+'/api/state',timeout=4))
-                if state.get('queue') or any(j['state'] in ('运行中','排队中') for j in state['jobs']):
+                if state.get('pe_busy') or state.get('queue') or any(j['state'] in ('运行中','排队中') for j in state['jobs']):
                     sys.exit('Cancel Studio tasks first.')
                 p.terminate()
                 p.wait(timeout=8)
