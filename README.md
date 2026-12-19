@@ -1,6 +1,6 @@
 # MiniMax Studio
 
-**当前版本：v1.2.0**
+**当前版本：v1.3.0**
 
 [更新日志](CHANGELOG.md) · [版本号](VERSION)
 
@@ -12,13 +12,16 @@
 |---|---|
 | FL2VA | 文生视频、首帧、首尾帧、续写，支持标准、8 步和 4 步 |
 | Ref2VA | 图片、视频与音频参考，支持标准和 4 步 |
-| H3-Image | 文生图、多图参考编辑和自定义尺寸 |
+| H3-Image | 文生图、多图参考编辑和自定义尺寸，可选 INT8（默认）或剪枝 BF16 |
+| H3-Image-PE | 文生图提示词中文扩写，支持取消、预览、编辑与撤销 |
 
 支持批量生成、下载重命名、作品收藏与删除、历史参数复用、任务队列和资源监控。点击左侧底部版本号查看版本说明，API 为 GET /api/version。
 
 ## 在已部署环境运行
 
 本仓库只包含 Studio。运行时目录名为 Studio，父目录需要已配置的 ComfyUI、独立引擎环境 env、models（含 h3i.json 及对应权重）、input、output 和 temp。单独克隆仓库即可做静态检查，生成还需要这些本地依赖。
+
+中文扩写需要在父目录配置 `workflows/H3-Image-PE-27B.api.json` 和 27B W4A8 GPTQ 权重。扩写前请等待队列清空。应用后保留当前画幅，可在历史记录中查看原文和最终文本。没有安装 PE 时仍可直接生成图片。
 
 1. 在 Studio 目录使用 Python 3.12 虚拟环境 env，按 requirements.txt 安装后端依赖。首次部署时准备 database、logs 和 temp 子目录。前端静态资源由后端提供。
 2. 使用父目录的 Start-Studio.cmd，或在仓库根目录运行 `.\env\Scripts\python.exe backend\launch.py start`。打开 [Studio](http://127.0.0.1:8888/)，等待 [ComfyUI](http://127.0.0.1:8188/) 在线。
