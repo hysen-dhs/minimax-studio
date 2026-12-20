@@ -1,6 +1,6 @@
 from backend.projects import Projects, ACTIVE, safe
 from contextlib import closing, nullcontext
-from backend import references as ref
+from backend import references as ref, workspace
 import ctypes, re
 capacity=ctypes.c_ulonglong()
 ctypes.windll.kernel32.GetPhysicallyInstalledSystemMemory(ctypes.byref(capacity))
@@ -64,6 +64,23 @@ PE_FILE = 'qwen3.8_27b_minimax_h3_image_pe_w4a8_gptq.safetensors'
 PE_FLOW = R/'workflows/H3-Image-PE-27B.api.json'
 sizes = {x['rfilename']: x['size'] for x in weights}
 pe_busy = False
+stop_until = 0.0
+
+
+def require_accepting():
+    if time.monotonic() < stop_until:
+        raise HTTPException(409,'Studio 正在退出')
+
+
+@api.post('/api/prepare-stop')
+async def prepare_stop():
+    global stop_until
+    if pe_busy or any(j['state'] in ACTIVE for j in jobs.values()):
+        raise HTTPException(409,'请先等待任务完成')
+    stop_until=time.monotonic()+15
+    return os.getpid()
+
+
 pe_task = None
 
 def installed(name):
@@ -117,9 +134,8 @@ def finish_image(path,target,c):
                 x,y=(im.width-w)//2,(im.height-h)//2
                 im.crop((x,y,x+w,y+h)).save(target)
         if (w,h)!=canvas(w,h):
-            path.unlink()
             return
-    shutil.move(path, target)
+    shutil.copyfile(path, target)
 
 def image_graph(c,prefix):
     if c['res']=='自定义':
@@ -138,7 +154,7 @@ def image_graph(c,prefix):
     refs={}
     if c['mode']=='图片编辑':
         for i,name in enumerate(c.get('images') or [c['first']],1):
-            refs[f'images.image_{i}']=node(3+i if i==1 else 10+i,'LoadImage',image='Studio/'+name)
+            refs[f'images.image_{i}']=node(3+i if i==1 else 10+i,'LoadImage',image=ref.media_name(name))
     pos=node(5,'MiniMaxH3ImageConditioning',clip=clip,vae=vae,prompt=c['prompt'],width=w,height=h,**refs)
     neg=node(6,'ConditioningZeroOut',conditioning=pos)
     z=node(7,'KSampler',model=m,positive=pos,negative=neg,latent_image=['5',1],seed=c['seed'],steps=6,cfg=1.,sampler_name='euler',scheduler='simple',denoise=1.)
@@ -167,6 +183,7 @@ class Config(BaseModel):
     first:str=''
     last:str=''
     source:str=''
+    sound:Literal['模型原声','仅环境音','完全静音']='模型原声'
 
 
 projects = Projects(db, R/'Projects', jobs, Config.model_validate)
@@ -180,6 +197,8 @@ def graph(c,sec,seed,first='',last='',prefix='Studio/test'):
     w,h={'480P':(864,480),'720P':(1280,704),'1080P':(1920,1088)}[c['res']]
     if c['ratio']=='9:16': w,h=h,w
     if c['ratio']=='1:1':w=h
+    if c.get('sound')=='仅环境音':
+        c=dict(c,prompt=c['prompt']+'\n声音要求：只保留符合画面的自然环境声和轻微动作声。全程没有人声、对白、旁白、歌声或配乐。')
     g={}
     def add(i,t,**kw):
         g[str(i)]={'class_type':t,'inputs':kw}
@@ -193,8 +212,8 @@ def graph(c,sec,seed,first='',last='',prefix='Studio/test'):
         m=add(142,'LoraLoaderModelOnly',model=m,lora_name=ref.TURBO if reference else adapter,strength_model=1.)
     clip=add(136,'CLIPLoader',clip_name=model['clip_name'],type='minimax',device='default')
     pics={}
-    if first:pics['first_frame']=add(1,'LoadImage',image='Studio/'+first)
-    if last:pics['last_frame']=add(2,'LoadImage',image='Studio/'+last)
+    if first:pics['first_frame']=add(1,'LoadImage',image=ref.media_name(first))
+    if last:pics['last_frame']=add(2,'LoadImage',image=ref.media_name(last))
     cond=ref.condition(add,c,clip,v,a,w,h,sec*24+(5-sec*24)%17,first) if reference else add(139,'MiniMaxH3ImageToVideo',clip=clip,vae=v,prompt=c['prompt'],width=w,height=h,length=sec*24+(5-sec*24)%17,**pics)
     latent=add(133,'SamplerCustomAdvanced',noise=add(137,'RandomNoise',noise_seed=seed),guider=add(134,'BasicGuider',model=m,conditioning=cond),sampler=add(131,'KSamplerSelect',sampler_name='res_multistep'),sigmas=add(132,'BasicScheduler',model=m,scheduler='simple',steps={'极速':8,'超极速':4}.get(c['speed'],c['steps']),denoise=1.),latent_image=['139',1])
     vid=add(138,'CreateVideo',images=add(130,'VAEDecode',samples=latent,vae=v),audio=add(129,'VAEDecodeAudio',samples=latent,vae=a),fps=24.)
@@ -234,7 +253,7 @@ async def render(j,g):
                         for x in group:
                             if isinstance(x,dict) and x.get('filename','').endswith(('.mp4','.png')):
                                 p=(R/'output'/x['subfolder']/x['filename']).resolve()
-                                if p.is_relative_to(O) and p.exists():return p
+                                if p.parent == (O.parent/g['149']['inputs']['filename_prefix']).parent and p.is_file():return p
                 raise ValueError('未找到生成文件')
             if j.get('cancel'):raise ValueError('取消')
             q=(await client.get('/queue')).json()
@@ -249,13 +268,9 @@ def reference(project, name):
 
 async def produce(j):
     key = j.get('project')
-    if not key:
-        return await generate_output(j, j['cfg'])
+    folder, out = workspace.create(I.parent,O.parent,j)
     c = j['cfg'].copy()
-    # ComfyUI only reads paths relative to its input directory.
-    import tempfile
-    with tempfile.TemporaryDirectory(dir=I) as tmp:
-        folder = Path(tmp)
+    if key:
         async def stage(name):
             if not name:
                 return ''
@@ -263,48 +278,94 @@ async def produce(j):
             target = folder/name
             if not target.exists():
                 await A.to_thread(shutil.copyfile, src, target)
-            return folder.name + '/' + name
+            return target.relative_to(I.parent).as_posix()
         for field in ('first','last'):
             c[field] = await stage(c[field])
         for field in ('images','videos','audios'):
             c[field] = [await stage(name) for name in c[field]]
-        with tempfile.TemporaryDirectory(dir=O) as out:
-            await generate_output(j,c,folder,Path(out))
+    await generate_output(j,c,folder,out)
 
 
-async def generate_output(j,c,inputs=None,output=None):
-    prefix = 'Studio/' + (output.name + '/' if output else '')
+async def join_video(clips, raw, seconds, listing, final, muted):
+    # Preserve video packets. Blend only the surplus audio after each cut so
+    # the following segment starts at its original video timestamp.
+    args=['-f','concat','-safe',0,'-i',listing]
+    if muted:
+        args.extend(['-map','0:v:0','-an','-c:v','copy'])
+    elif len(raw)==2:
+        for path in raw:
+            args.extend(['-i',path])
+        left,right=seconds
+        filters=[
+            f'[1:a]apad,atrim=end={left+.06},asetpts=PTS-STARTPTS,afade=t=in:d=0.04[a]',
+            f'[2:a]apad,atrim=end={right},asetpts=PTS-STARTPTS,afade=t=out:st={right-.04}:d=0.04[b]',
+            '[a][b]acrossfade=d=0.06:c1=qsin:c2=qsin[mix]',
+        ]
+        track='[mix]'
+        if len(clips)>len(raw):
+            args.extend(['-i',clips[0]])
+            filters.append('[3:a][mix]concat=n=2:v=0:a=1[full]')
+            track='[full]'
+        args.extend(['-filter_complex',';'.join(filters),'-map','0:v:0','-map',track,
+                     '-c:v','copy','-c:a','aac'])
+    else:
+        args.extend(['-c','copy'])
+    await runff(*args,'-movflags','+faststart',final)
+
+
+async def generate_output(j,c,inputs,output):
+    prefix = output.relative_to(O.parent).as_posix() + '/raw/'
     target = output_path(j)
     target.parent.mkdir(exist_ok=True,parents=True)
     n=c['duration']; secs={20:[10,10],25:[15,10],30:[15,15]}.get(n,[n])
     j.update(parts=len(secs),start=time.time(),state='运行中');save(j)
     if c['mode'] in IMAGE_MODES:
         j.update(part=1,parts=1)
-        path=await render(j,image_graph(c,prefix+j['id']))
+        path=await render(j,image_graph(c,prefix+'image'))
         target = output_path(j)
         await A.to_thread(finish_image,path,target,c)
-        j.update(pct=100,state='已完成')
+        finish_output(j,target)
         return
-    first=c['first']; clips=[]
+    muted=c.get('sound')=='完全静音'
+    first=c['first']; clips=[]; raw=[]
     async def tail(p,k):
-        name=j['id']+str(k)+'.png'
-        await runff('-sseof','-0.5','-i',p,'-update','1',(inputs or I)/name)
-        return inputs.name + '/' + name if inputs else name
+        name=f'segment-{k:02d}-last.png'
+        await runff('-sseof','-0.5','-i',p,'-update','1',inputs/name)
+        return (inputs/name).relative_to(I.parent).as_posix()
     if c['source']:
-        prev=output_path(jobs[c['source']]); clips.append(prev); first=await tail(prev,0)
+        source=jobs[c['source']]
+        prev=output_path(source)
+        first=await tail(prev,0)
+        clips.append(prev)
     for k,sec in enumerate(secs):
         if j.get('cancel'):return
         j.update(part=k+1,pid='')
-        path=await render(j,graph(c,sec,c['seed']+k,first,c['last'] if k==len(secs)-1 else '',prefix+'parts/'+j['id']+'_'+str(k)))
-        clip=(output or O/'parts')/(j['id']+str(k)+'.mp4')
-        await runff('-i',path,'-t',sec,'-c:v','libx264','-crf','16','-pix_fmt','yuv420p','-c:a','aac','-af','afade=t=in:d=0.04,afade=t=out:st='+str(sec-.04)+':d=0.04',clip)
+        path=await render(j,graph(c,sec,c['seed']+k,first,c['last'] if k==len(secs)-1 else '',prefix+f'segment-{k+1:02d}'))
+        if j.get('cancel'):return
+        raw.append(path)
+        single = len(secs)==1 and not c['source']
+        clip=output/('final.mp4' if single else f'segment-{k+1:02d}.mp4')
+        audio=['-an'] if muted else ['-c:a','aac','-af',f'afade=t=in:d=0.04,afade=t=out:st={sec-.04}:d=0.04']
+        await runff('-i',path,'-t',sec,'-c:v','libx264','-crf','16','-pix_fmt','yuv420p',
+                    *audio,'-movflags','+faststart',clip)
         clips.append(clip)
         if k+1<len(secs):first=await tail(clip,k+1)
-    listing=(output or S/'temp')/(j['id']+'.txt')
-    listing.write_text(''.join("file '"+p.as_posix().replace("'", "'\\''")+"'\n" for p in clips))
+    if j.get('cancel'):return
+    final = output/'final.mp4'
+    if len(clips)>1:
+        if c['source'] and not muted and source['cfg'].get('sound')=='完全静音':
+            # Match the new segment's actual sample rate and channel layout.
+            padded=output/'source-silence.mp4'
+            await runff('-i',clips[0],'-i',clips[1],'-map','0:v:0','-map','1:a:0',
+                        '-c:v','copy','-af','volume=0,apad','-c:a','aac','-shortest',padded)
+            clips[0]=padded
+        listing=output/'concat.txt'
+        listing.write_text(''.join("file '"+p.as_posix().replace("'", "'\\''")+"'\n" for p in clips),encoding='utf8')
+        await join_video(clips,raw,secs,listing,final,muted)
+    if j.get('cancel'):return
     target=output_path(j)
-    await runff('-f','concat','-safe',0,'-i',listing,'-c','copy','-movflags','+faststart',target)
-    j.update(pct=100,state='已完成')
+    await A.to_thread(shutil.move,final,target)
+    finish_output(j,target)
 last_kind=None
 async def release():
     q=(await client.get('/queue')).raise_for_status().json()
@@ -317,6 +378,7 @@ class Expansion(BaseModel):
 @api.post('/api/expand')
 async def expand(body:Expansion):
     global pe_busy,last_kind,pe_task
+    require_accepting()
     if not body.prompt.strip():raise HTTPException(400,'请输入提示词')
     if not pe_ready():raise HTTPException(409,'请检查 PE 权重和扩写工作流')
     if not status['online']:raise HTTPException(503,'ComfyUI 未就绪')
@@ -392,8 +454,28 @@ async def monitor():
             status['gpu']=(await p.communicate())[0].decode().splitlines()[0].split(', ')
         except Exception:status['gpu']=[]
         await A.sleep(2)
+async def cleanup_if_idle():
+    if pe_busy or any(j['state'] in ACTIVE for j in jobs.values()):
+        return
+    try:
+        queue=(await client.get('/queue',timeout=3)).raise_for_status().json()
+        if queue['queue_running'] or queue['queue_pending']:
+            return
+    except (httpx.HTTPError,KeyError,ValueError,TypeError):
+        import logging
+        logging.getLogger('uvicorn.error').warning('Cannot verify ComfyUI queue, retaining task files')
+        return
+    await A.to_thread(workspace.cleanup,I.parent,O.parent)
+
+
+@api.on_event('shutdown')
+async def shutdown():
+    await cleanup_if_idle()
+
+
 @api.on_event('startup')
 async def startup():
+    await cleanup_if_idle()
     api.state.tasks=[A.create_task(worker()),A.create_task(monitor())]
 @api.middleware('http')
 async def local(req:Request,next):
@@ -406,7 +488,49 @@ async def local(req:Request,next):
 def output_path(j):
     suffix = '.png' if j['cfg']['mode'] in IMAGE_MODES else '.mp4'
     folder = projects.folder(j['project'],suffix,True) if j.get('project') else O
-    return safe(folder,j['id']+suffix)
+    filename = j.get('output_name')
+    if not filename:
+        return safe(folder,j['id']+suffix)
+    if not re.fullmatch(r'[0-9]{14}-[0-9]+(?:-[0-9]+)?'+re.escape(suffix),filename):
+        raise HTTPException(409,'作品文件名异常')
+    return safe(folder,filename)
+
+
+def finish_output(j, staged):
+    # Reserve exclusively, even if an unrelated file already uses this name.
+    stamp = time.strftime('%Y%m%d%H%M%S')
+    stem = f"{stamp}-{j['cfg']['seed']}"
+    used = {row.get('output_name') for row in jobs.values()
+            if row.get('project','') == j.get('project','')}
+    number = 0
+    while True:
+        number += 1
+        name = stem + (f'-{number}' if number > 1 else '') + staged.suffix
+        if name in used:
+            continue
+        dest = staged.with_name(name)
+        try:
+            dest.touch(exist_ok=False)
+        except FileExistsError:
+            continue
+        try:
+            staged.replace(dest)
+        except OSError:
+            dest.unlink(missing_ok=True)
+            raise
+        j.update(output_name=name,pct=100,state='已完成')
+        return
+
+
+def result_for_media(project, name):
+    # Browser and saved references keep their stable UUID-based URLs.
+    key, suffix = os.path.splitext(name)
+    job = jobs.get(key)
+    if job and job.get('project','') == project and job.get('output_name'):
+        path = output_path(job)
+        if path.suffix == suffix:
+            return path
+    return None
 
 def missing(j):
     return j['state']=='已完成' and not output_path(j).is_file()
@@ -520,6 +644,10 @@ async def upload_reference(kind:Literal['videos','audios'],file:UploadFile,proje
 @api.get('/media/{name}')
 @api.get('/projects/{project}/media/{name}')
 async def media(name:str,project:str=''):
+    if project:projects.load(project)
+    result = result_for_media(project,name)
+    if result and result.is_file():
+        return FileResponse(result)
     if project:
         path = reference(project,name)
         if not path.is_file():
@@ -532,6 +660,7 @@ async def media(name:str,project:str=''):
     return FileResponse(p)
 @api.post('/api/jobs')
 async def submit(c:Config,project:str=''):
+    require_accepting()
     if pe_busy:raise HTTPException(409,'正在扩写提示词')
     if project:
         projects.root(project)
@@ -574,14 +703,16 @@ async def submit(c:Config,project:str=''):
         for v in ([c.first,c.last] if c.mode=='首尾帧' else c.images if c.mode=='图片编辑' else [c.first] if c.mode=='图生视频' else []):
             if project:
                 dest=reference(project,v)
-                source=safe(projects.folder(project,'.png',True),v)
+                source=result_for_media(project,v) or safe(projects.folder(project,'.png',True),v)
                 if source.is_file() and not dest.exists():
                     dest.parent.mkdir(parents=True,exist_ok=True)
                     shutil.copyfile(source,dest)
                 if not v.endswith('.png') or not dest.is_file():
                     raise HTTPException(400,'当前项目缺少参考图片')
                 continue
-            if v.endswith('.png') and v[:-4].isalnum() and (O/v).is_file() and not (O/v).is_symlink() and not (I/v).exists():shutil.copyfile(O/v,I/v)
+            source=result_for_media('',v) or O/v
+            if v.endswith('.png') and v[:-4].isalnum() and source.is_file() and not source.is_symlink() and not (I/v).exists():
+                shutil.copyfile(source,I/v)
             if not v.endswith('.png') or not v[:-4].isalnum() or not (I/v).is_file() or (I/v).is_symlink():raise HTTPException(400,'请先上传所需画面')
     if c.mode not in ('首尾帧','图生视频','图片编辑'):
         c.first=''

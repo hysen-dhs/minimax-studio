@@ -26,7 +26,7 @@ const { chromium } = require("playwright-core"),
           ram: [12, 48],
           assets: [],
           gpu: [],
-          jobs: [{ id: "check", cfg, state: "已完成", created: 1 }],
+          jobs: [{ id: "check", output_name: "20261220002601-42.png", cfg, state: "已完成", created: 1 }],
         },
       }),
     );
@@ -46,6 +46,7 @@ const { chromium } = require("playwright-core"),
     await p.locator("#generate").click();
     await p.waitForTimeout(250);
     assert.equal(sent.mode, "文生图");
+    assert(await p.locator("#sound").isHidden());
     assert.equal(await p.inputValue("#model"), "INT8");
     await p.selectOption("#model","BF16");
     await p.click("#expand");
@@ -78,8 +79,8 @@ const { chromium } = require("playwright-core"),
     await p.waitForTimeout(200);
     assert.equal(sent.quantity, 3);
     for (const [name, expected] of [
-      [null, "H3-check.png"],
-      ["", "H3-check.png"],
+      [null, "20261220002601-42.png"],
+      ["", "20261220002601-42.png"],
       ["山湖.png", "山湖.png"],
       ["测试", "测试.png"],
     ]) {

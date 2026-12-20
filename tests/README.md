@@ -18,4 +18,6 @@
 - integration 检查 FFmpeg 分段拼接和 ComfyUI 任务图。test_multi 需要外层 workflows/H3-Image-PE-27B.api.json、INT8、BF16、27B W4A8 GPTQ 及共用编码器和 VAE。图校验需要外层 ComfyUI 与模型，未进行 GPU 出片。
 - 测试脚本以独立进程运行，避免模块缓存导致状态串用。新增用例禁止读取真实任务库或向正式服务发送写请求。
 
+test_media 在隔离目录模拟模型输出，使用真实 FFmpeg 检查六档时长、续写、临时文件保留和清理、取消及失败。
+
 项目测试使用临时 SQLite、模拟生成结果和 FFmpeg 合成视频。前端项目用例检查 4K 和 1280×720 下的切换入口、草稿恢复与自由创作默认值。

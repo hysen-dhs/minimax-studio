@@ -169,6 +169,12 @@ h2 {
   gap: var(--gap);
   padding-bottom: 3.4vh;
 }
+#form.videoForm {
+  gap: clamp(6px, 1vh, 24px);
+  padding-bottom: 1.3vh;
+}
+.videoForm #choices label:not(:last-child) { margin-bottom: .72vh; }
+#sound small { white-space: normal; }
 #form > * {
   flex-shrink: 0;
 }

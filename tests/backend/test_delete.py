@@ -27,5 +27,19 @@ async def test():
             assert a.missing(j)
             await a.action(j['id'],'forget')
             assert not a.jobs
+        a.O=a.O.resolve()
+        for mode,ext in [('文生图','.png'),('文生视频','.mp4')]:
+            j=dict(id=a.uid(),cfg=dict(mode=mode,seed=42),state='运行中')
+            staged=a.output_path(j)
+            staged.write_bytes(b'new')
+            existing=a.O/('20261220002601-42'+ext)
+            existing.write_bytes(b'keep')
+            with patch.object(a.time,'strftime',return_value='20261220002601'):
+                a.finish_output(j,staged)
+            a.save(j)
+            assert j['output_name']=='20261220002601-42-2'+ext
+            assert a.output_path(j).read_bytes()==b'new'
+            await a.action(j['id'],'delete')
+            assert existing.read_bytes()==b'keep' and not a.output_path(j).exists()
         print('Delete tests OK')
 asyncio.run(test())

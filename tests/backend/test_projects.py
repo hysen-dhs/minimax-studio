@@ -16,9 +16,9 @@ with patch("sqlite3.connect", return_value=sqlite3.connect(":memory:", isolation
 
 
 async def test(root):
-    a.I, a.O = root/"in", root/"out"
-    a.I.mkdir()
-    a.O.mkdir()
+    a.I, a.O = root/"in/Studio", root/"out/Studio"
+    a.I.mkdir(parents=True)
+    a.O.mkdir(parents=True)
     file = root/"sandbox.db"
     a.db = sqlite3.connect(file, isolation_level=None)
     a.db.execute("create table jobs(id text primary key,data text)")
@@ -58,7 +58,7 @@ async def test(root):
         async def fake_render(job,graph):
             assert (await a.state(y["id"]))["queue"][0]["start"] == job["start"]
             staged = graph["4"]["inputs"]["image"]
-            assert (a.I.parent/staged.replace("Studio/","in/")).is_file()
+            assert (a.I.parent/staged).is_file()
             result = a.O/"fake.png"
             result.write_bytes(buf.getvalue())
             return result
@@ -67,6 +67,8 @@ async def test(root):
             await a.produce(j)
         a.save(j)
         assert not list(a.I.iterdir())
+        assert j["output_name"].endswith(f"-{j['cfg']['seed']}.png")
+        assert (await a.media(j["id"]+".png",key)).path==a.output_path(j)
         assert a.output_path(j).is_file() and a.output_path(j).is_relative_to(Path(x["path"]))
         assert (await client.post("/api/"+j["id"]+"/like"+other)).status_code==404
         await post(j["id"]+"/like"+q)
@@ -78,13 +80,13 @@ async def test(root):
         assert (await post("projects/open",path=x["path"]))["name"]=="改名"
         assert any(r.get("liked") for r in (await a.state(key))["jobs"])
         # Actual FFmpeg mux with synthetic frames, no ComfyUI or GPU job.
-        task = await post("jobs"+q, mode="首尾帧",prompt="mock",first=name,last=name)
+        task = await post("jobs"+q, mode="首尾帧",prompt="mock",first=j["id"]+".png",last=name)
         video = a.jobs[task["id"]]
 
         async def fake_video(job, graph):
             for node in ("1","2"):
                 staged = graph[node]["inputs"]["image"]
-                assert (a.I/staged.removeprefix("Studio/")).is_file()
+                assert (a.I.parent/staged).is_file()
             clip = a.O/"synthetic.mp4"
             await a.runff("-f","lavfi","-i","color=green:s=160x96:r=24",
                           "-f","lavfi","-i","sine=frequency=440","-t","5.2",clip)
@@ -93,6 +95,7 @@ async def test(root):
         with patch.object(a,"render",fake_video):
             await a.produce(video)
         a.save(video)
+        assert video["output_name"].endswith(f"-{video['cfg']['seed']}.mp4")
         assert a.output_path(video).parent.name == "视频"
         assert a.imageio_ffmpeg.count_frames_and_secs(str(a.output_path(video)))[0] == 120
         original = Path(x["path"])

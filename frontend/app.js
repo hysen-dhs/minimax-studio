@@ -96,6 +96,7 @@ const options = {
   ratio: ["16:9", "9:16", "1:1"],
   duration: [5, 10, 15, 20, 25, 30],
   speed: ["标准", "极速", "超极速"],
+  sound: ["模型原声", "仅环境音", "完全静音"],
 };
 let cfg = {
   mode: "文生视频",
@@ -249,6 +250,8 @@ function draw() {
   document.querySelector("#form h2").textContent = pic
     ? "图片生成"
     : "视频生成";
+  $("form").classList.toggle("videoForm", !pic);
+  cfg.sound ??= "模型原声";
   modelOptions(pic);
   options.speed = isRef() ? ["标准", "超极速"] : ["标准", "极速", "超极速"];
   $("mode").style.display = isRef() ? "none" : "";
@@ -258,7 +261,7 @@ function draw() {
     ? "描述画面或需要修改的内容…"
     : "描述场景、镜头运动与声音…";
   availability();
-  $("choices").innerHTML = ["分辨率", "画面比例", "时长", "生成模式"]
+  $("choices").innerHTML = ["分辨率", "画面比例", "时长", "生成模式", "声音"]
     .map(
       (t, i) =>
         "<label><span>" +
@@ -286,7 +289,11 @@ function draw() {
       .join("");
   }
   $("duration").innerHTML += "<small>ⓘ　超过15秒自动分段续写</small>";
-  for (const k of ["duration", "speed"])
+  if (cfg.sound === "仅环境音")
+    $("sound").innerHTML += "<small>提示词引导，仍可能出现人声或音乐</small>";
+  if (cfg.sound === "完全静音")
+    $("sound").innerHTML += "<small>成片无音轨，续写时整条静音</small>";
+  for (const k of ["duration", "speed", "sound"])
     $(k).parentElement.style.display = pic ? "none" : "";
   $("speed").style.gridTemplateColumns =
     "repeat(" + options.speed.length + ",1fr)";
@@ -478,7 +485,9 @@ async function generate(source = "") {
         cfg.duration +
         " 秒，分别生成 " +
         quantity +
-        " 条续写视频。沿用原片尺寸，继续吗？",
+        " 条续写视频。沿用原片尺寸。" +
+        (cfg.sound === "完全静音" ? "新成片全程静音，原文件不变。" : "声音设置仅用于新增片段。") +
+        "继续吗？",
     )
   )
     return;
@@ -535,7 +544,7 @@ $("extend").onclick = async () => {
 $("download").onclick = () => {
   const id = selected,
     suffix = ext(id),
-    fallback = "H3-" + id;
+    fallback = find(id)?.output_name?.slice(0, -suffix.length) || "H3-" + id;
   function download(name) {
     const a = document.createElement("a");
     a.href = mediaRoot + id + suffix;
@@ -785,7 +794,7 @@ function panel(i) {
                 j.cfg.speed +
                 " · " +
                 j.cfg.duration +
-                "秒" +
+                "秒 · " + (options.sound.includes(j.cfg.sound) ? j.cfg.sound : "模型原声") +
                 (j.total > 1 ? " " + j.ordinal + "/" + j.total + " 条" : "")) +
             " · " +
             j.state +

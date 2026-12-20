@@ -30,6 +30,10 @@ def check(c, folder):
     if c.duration>15 and (total==12 or len(c.images)==9):
         raise HTTPException(400,'分段续写需要为上一段末帧预留一个图片位置和一个素材名额')
 
+def media_name(name):
+    return name if name.startswith('StudioTemp/') else 'Studio/'+name
+
+
 def condition(add,c,clip,v,a,w,h,length,tail):
     refs = {}
     images = list(c['images'])
@@ -38,12 +42,12 @@ def condition(add,c,clip,v,a,w,h,length,tail):
         images.append(tail)
         prompt += f'\n以 <Picture {len(images)}> 为上一段末帧，自然延续动作和场景。'
     for i,name in enumerate(images):
-        refs[f'ref_images.ref_image_{i}']=add(20+i,'LoadImage',image='Studio/'+name)
+        refs[f'ref_images.ref_image_{i}']=add(20+i,'LoadImage',image=media_name(name))
     for i,name in enumerate(c['videos']):
-        stream=add(40+i,'LoadVideo',file='Studio/'+name)
+        stream=add(40+i,'LoadVideo',file=media_name(name))
         refs[f'ref_videos.ref_video_{i}']=add(50+i,'GetVideoComponents',video=stream)
     for i,name in enumerate(c['audios']):
-        refs[f'ref_audios.ref_audio_{i}']=add(60+i,'LoadAudio',audio='Studio/'+name)
+        refs[f'ref_audios.ref_audio_{i}']=add(60+i,'LoadAudio',audio=media_name(name))
     return add(139,'MiniMaxH3ReferenceToVideo',clip=clip,vae=v,audio_vae=a,
                prompt=prompt,width=w,height=h,length=length,ref_image_size='match',**refs)
 

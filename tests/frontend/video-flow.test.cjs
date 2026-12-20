@@ -18,6 +18,7 @@ const { chromium } = require("playwright-core"),
       seed: 42,
       duration: 5,
     };
+    let outputName;
     await p.route("**/api/state", (r) =>
       r.fulfill({
         json: {
@@ -26,7 +27,7 @@ const { chromium } = require("playwright-core"),
           ram: [12, 48],
           assets: [],
           gpu: [],
-          jobs: [{ id: "check", cfg, state: "已完成", created: 1 }],
+          jobs: [{ id: "check", output_name: outputName, cfg, state: "已完成", created: 1 }],
         },
       }),
     );
@@ -45,11 +46,14 @@ const { chromium } = require("playwright-core"),
     await p.locator("#generate").click();
     await p.waitForTimeout(250);
     assert.equal(sent.mode, "文生视频");
+    assert.equal(sent.sound, "模型原声");
+    await p.getByText("完全静音", {exact:true}).click();
     p.setDefaultTimeout(4000);
     await p.getByText("4条", { exact: true }).click();
     await p.locator("#generate").click();
     await p.waitForTimeout(200);
     assert.equal(sent.quantity, 4);
+    assert.equal(sent.sound,"完全静音");
     await p.locator("#quantity").getByText("自定义").click();
     await p.locator("#qtyInput").fill("33");
     assert(await p.locator("#generate").isDisabled());
@@ -57,9 +61,14 @@ const { chromium } = require("playwright-core"),
     await p.locator("#generate").click();
     await p.waitForTimeout(200);
     assert.equal(sent.quantity, 3);
+    await p.locator("#download").click();
+    assert.equal(await p.inputValue("#picName"), "H3-check");
+    await p.click("#dismiss");
+    outputName = "20261220002601-42.mp4";
+    await p.evaluate(() => refresh());
     for (const [name, expected] of [
-      [null, "H3-check.mp4"],
-      ["", "H3-check.mp4"],
+      [null, "20261220002601-42.mp4"],
+      ["", "20261220002601-42.mp4"],
       ["山湖.MP4", "山湖.mp4"],
       ["测试", "测试.mp4"],
     ]) {

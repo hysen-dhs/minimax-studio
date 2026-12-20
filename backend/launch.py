@@ -1,6 +1,7 @@
 import subprocess,sys,os,time,webbrowser,urllib.request,socket
 from pathlib import Path
 import psutil
+import workspace
 root=Path(__file__).resolve().parents[1]
 os.chdir(root)
 os.environ.update(NO_PROXY='127.0.0.1,localhost',TEMP=str(root/'temp'),TMP=str(root/'temp'))
@@ -28,8 +29,21 @@ if 'stop' in sys.argv:
                 state=json.load(urllib.request.urlopen(base+'/api/state',timeout=4))
                 if state.get('pe_busy') or state.get('queue') or any(j['state'] in ('运行中','排队中') for j in state['jobs']):
                     sys.exit('Cancel Studio tasks first.')
+                try:
+                    queue=json.load(urllib.request.urlopen('http://127.0.0.1:8188/queue',timeout=4))
+                except (OSError,ValueError):
+                    queue=None
+                    print('ComfyUI unavailable. Deferring temporary file cleanup.')
+                if queue is not None and (queue['queue_running'] or queue['queue_pending']):
+                    sys.exit('Wait for ComfyUI tasks first.')
+                request=urllib.request.Request(base+'/api/prepare-stop',data=b'',headers={'X-Studio':'1'})
+                if json.load(urllib.request.urlopen(request,timeout=4)) != p.pid:
+                    sys.exit('Studio PID mismatch.')
                 p.terminate()
                 p.wait(timeout=8)
+                # Windows terminate bypasses the ASGI shutdown event.
+                if queue is not None:
+                    workspace.cleanup(root.parent/'input',root.parent/'output')
         except psutil.NoSuchProcess:pass
         pid.unlink()
     sys.exit()
