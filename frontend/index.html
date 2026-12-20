@@ -4,7 +4,7 @@
     name="viewport"
     content="width=device-width,initial-scale=1"
   /><title>AIGC Studio · 视频创作</title
-  ><link rel="stylesheet" href="style.css?v=sound-1" />
+  ><link rel="stylesheet" href="style.css?v=sound-1" /><link rel="stylesheet" href="gallery.css" />
   <body>
     <header>
       <b
@@ -74,7 +74,9 @@
         </button>
       </section>
       <section id="view">
-        <h2><i data-lucide="film"></i>视频预览</h2>
+        <div class="gallery-row"><h2><i data-lucide="film"></i>作品预览</h2>
+          <small id="workLabel"></small><button id="info" class="push"><i data-lucide="panel-right"></i>作品信息</button>
+        </div>
         <div id="player"><img src="lake.png" /><span>示例画面</span></div>
         <div class="actions">
           <button id="download"><i data-lucide="download"></i>下载视频</button
@@ -91,7 +93,13 @@
             <i data-lucide="trash-2"></i>删除
           </button>
         </div>
-        <h2><i data-lucide="images"></i>最近生成</h2>
+        <div class="gallery-row" id="filters">
+          <h2>最近生成</h2>
+          <div class="tabs"><button>全部</button><button>图片</button><button>视频</button><button>收藏</button></div>
+          <button class="push" id="latest">回到最新</button><small id="range"></small>
+          <button id="prev" aria-label="更新作品"><i data-lucide="chevron-left"></i></button>
+          <button id="next" aria-label="更早作品"><i data-lucide="chevron-right"></i></button>
+        </div>
         <div id="recent"></div>
       </section>
     </main>
@@ -142,6 +150,10 @@
       </form>
     </dialog>
     <script src="projects.js?v=projects-1"></script>
-    <script src="app.js?v=sound-1"></script>
+    <aside id="drawer" hidden></aside>
+    <aside id="menu" hidden></aside>
+    <div id="zoom" hidden></div>
+    <script src="gallery.js"></script>
+    <script src="app.js?v=gallery-1"></script>
   </body>
 </html>

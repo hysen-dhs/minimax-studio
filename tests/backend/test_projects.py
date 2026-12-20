@@ -98,12 +98,30 @@ async def test(root):
         assert video["output_name"].endswith(f"-{video['cfg']['seed']}.mp4")
         assert a.output_path(video).parent.name == "视频"
         assert a.imageio_ffmpeg.count_frames_and_secs(str(a.output_path(video)))[0] == 120
+        for work in (j,video):
+            url = "/api/thumbnail/"+work["id"]
+            assert (await client.get(url+other)).status_code == 404
+            preview = await client.get(url+q)
+            assert preview.status_code == 200, preview.content[:120]
+            with Image.open(io.BytesIO(preview.content)) as img:
+                assert img.format == "WEBP" and max(img.size) <= 640
+            with patch.object(a,"render_thumbnail",side_effect=AssertionError):
+                assert (await client.get(url+q)).content == preview.content
+            meta = await post(work["id"]+"/info"+q)
+            assert meta["size"] == a.output_path(work).stat().st_size
+        cover = a.thumbnail_path(a.output_path(video),video["id"])
+        pic = a.thumbnail_path(a.output_path(j),j["id"])
+        assert cover.exists() and pic.exists()
         original = Path(x["path"])
         offline = original.rename(root/"moved")
         assert (await client.get("/api/state"+q)).status_code==409
         offline.rename(original)
+        assert cover.exists() and pic.exists()
+        a.output_path(video).unlink()
+        assert video["id"] in (await a.state(key))["missing_previews"]
+        assert not cover.exists() and video["id"] in a.jobs
         await post(j["id"]+"/delete"+q)
-        assert not a.output_path(j).exists()
+        assert not a.output_path(j).exists() and not pic.exists()
         for _ in range(4):
             snapshot(a.db,file)
         assert len(list((root/"backups").glob("*.sqlite"))) == 3

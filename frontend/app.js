@@ -585,8 +585,8 @@ $("download").onclick = () => {
   input.select();
 };
 $("like").onclick = async () => {
-  await post(selected + "/like");
-  refresh();
+  try { await post(selected + "/like"); await refresh(); }
+  catch (err) { toast(err.message); }
 };
 function showPrompts(id) {
   const c = find(id).cfg;
@@ -633,46 +633,18 @@ $("reuse").onclick = () => reuse(selected);
 const emptyPlayer = $("player").innerHTML;
 function play(id, closePanel = true) {
   if (!find(id)) return;
+  locateWork(id);
   selected = id;
   $("download").lastChild.nodeValue = picId(id) ? "下载图片" : "下载视频";
   updateExtend();
   $("player").innerHTML = picId(id)
-    ? '<img style="object-fit:contain" src="' + mediaRoot + id + '.png">'
+    ? '<img alt="图片不可用" title="双击放大" style="object-fit:contain" src="' + mediaRoot + id + '.png">'
     : '<video controls autoplay muted playsinline src="' + mediaRoot +
       id +
       '.mp4"></video>';
   if (closePanel) $("dialog").close();
   gallery();
-}
-let galleryKey = "";
-function gallery() {
-  let list = done().slice(0, 4);
-  for (const b of ["reuse", "like", "download", "extend", "removeWork"])
-    $(b).disabled = !selected;
-  $("like").classList.toggle("liked", !!find(selected)?.liked);
-  let key = selected + JSON.stringify(list.map((j) => j.id));
-  if (key == galleryKey) return;
-  galleryKey = key;
-  $("recent").innerHTML =
-    list
-      .map(
-        (j) =>
-          '<button class="thumb ' +
-          (j.id == selected ? "sel" : "") +
-          '" onclick="play(\'' +
-          j.id +
-          (picId(j.id)
-            ? '\')"><img style="width:100%;height:100%;object-fit:cover" src="' + mediaRoot +
-              j.id +
-              '.png"><span>'
-            : '\')"><video muted preload="metadata" src="' + mediaRoot +
-              j.id +
-              '.mp4#t=0.1"></video><span>') +
-          resLabel(j.cfg) +
-          "</span></button>",
-      )
-      .join("") ||
-    '<div class="empty">还没有作品，生成的图片和视频会出现在这里</div>';
+  if (!$("drawer").hidden) workDetails();
 }
 async function upload(f) {
   if (!f) return;
@@ -721,14 +693,6 @@ async function deleteWork(id) {
     alert(e.message);
   }
   await refresh();
-}
-function reconcile() {
-  if (selected && !find(selected)) {
-    selected = "";
-    $("player").innerHTML = emptyPlayer;
-  }
-  if (!selected && done().length) play(done()[0].id, false);
-  gallery();
 }
 async function cancel(id) {
   if (confirm("确定取消该任务？")) {
@@ -877,7 +841,10 @@ async function refresh() {
       if (projectId && data.online !== false) toast("项目暂不可用，请检查项目目录和磁盘");
       throw Error();
     }
+    const initialConnection = !data.ram;
     data = await response.json();
+    if (initialConnection && !data.missing_previews && data.jobs.some(j=>/^[a-f0-9]{32}$/.test(j.id)))
+      toast("当前为旧版服务，重启 Studio 后启用独立缩略图和文件信息");
     availability();
     let g = data.gpu,
       r = data.ram,
@@ -951,7 +918,7 @@ async function refresh() {
       q +
       "</span>";
     icons();
-    if (done()[0] && old?.id != done()[0].id && !$("dialog").open)
+    if (followLatest(old) && !$("dialog").open)
       play(done()[0].id);
     reconcile();
     if (
@@ -972,6 +939,7 @@ async function refresh() {
 initProjects();
 document.querySelector("#view h2").lastChild.nodeValue = "作品预览";
 draw();
+initGallery();
 gallery();
 icons();
 refresh();

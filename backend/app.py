@@ -10,7 +10,7 @@ from typing import Literal
 import httpx,psutil,websockets,imageio_ffmpeg
 from PIL import Image,ImageOps
 from fastapi import FastAPI,HTTPException,UploadFile,Request
-from fastapi.responses import FileResponse,JSONResponse
+from fastapi.responses import FileResponse,JSONResponse,Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel,Field
 
@@ -482,7 +482,7 @@ async def local(req:Request,next):
     host=req.headers.get('host')
     if host not in ('127.0.0.1:8888','localhost:8888') or req.headers.get('origin','http://'+host)!='http://'+host or (req.method=='POST' and req.headers.get('x-studio')!='1'):return JSONResponse({},403)
     response=await next(req)
-    if req.url.path in ('/','/index.html','/app.js','/references.js','/projects.js','/style.css'):
+    if req.url.path in ('/','/index.html','/app.js','/references.js','/projects.js','/style.css','/gallery.js','/gallery.css'):
         response.headers['Cache-Control']='no-cache, must-revalidate'
     return response
 def output_path(j):
@@ -532,6 +532,99 @@ def result_for_media(project, name):
             return path
     return None
 
+
+# Only cache derivatives in the same output directory as their source.
+thumbnail_slots = A.Semaphore(2)
+thumbnail_cursor = {}
+
+
+def thumbnail_path(path, key):
+    if not re.fullmatch('[a-f0-9]{32}', key):
+        raise HTTPException(409, '作品编号异常')
+    return safe(path.parent, '.studio-thumbs', key + '.webp')
+
+
+def clean_missing(path, key):
+    try:
+        path.stat()
+    except FileNotFoundError:
+        # A disconnected volume is not evidence that a file was deleted.
+        if path.parent.is_dir():
+            thumbnail_path(path, key).unlink(missing_ok=True)
+        return True
+    return False
+
+
+def render_thumbnail(path):
+    if path.suffix == '.mp4':
+        return subprocess.run(
+            [ff, '-nostdin', '-v', 'error', '-i', str(path), '-frames:v', '1',
+             '-vf', 'scale=640:640:force_original_aspect_ratio=decrease',
+             '-c:v', 'libwebp', '-quality', '82', '-f', 'image2pipe', '-'],
+            capture_output=True, check=True, timeout=20,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        ).stdout
+    with Image.open(path) as image:
+        image.thumbnail((640, 640))
+        buf = io.BytesIO()
+        image.save(buf, 'WEBP', quality=85)
+        return buf.getvalue()
+
+
+@api.get('/api/thumbnail/{key}')
+async def thumbnail(key:str, project:str=''):
+    async with thumbnail_slots:
+        j = jobs.get(key)
+        if not j or j.get('project','') != project or j['state'] != '已完成':
+            raise HTTPException(404)
+        path = output_path(j)
+        target = thumbnail_path(path, key)
+        try:
+            if clean_missing(path, key):
+                raise HTTPException(404)
+            stamp = path.stat().st_mtime_ns
+            if target.is_file() and target.stat().st_mtime_ns == stamp:
+                content = target.read_bytes()
+            else:
+                content = await A.to_thread(render_thumbnail, path)
+                if not content or jobs.get(key) is not j or output_path(j) != path or path.stat().st_mtime_ns != stamp:
+                    raise HTTPException(409)
+                target = thumbnail_path(path, key)
+                target.parent.mkdir(exist_ok=True)
+                tmp = target.with_name(uid()+'.tmp')
+                try:
+                    tmp.write_bytes(content)
+                    os.utime(tmp, ns=(stamp,stamp))
+                    tmp.replace(target)
+                finally:
+                    tmp.unlink(missing_ok=True)
+            return Response(content,media_type='image/webp',headers={'Cache-Control':'no-store'})
+        except (OSError, subprocess.SubprocessError, Image.DecompressionBombError):
+            raise HTTPException(409, '缩略图暂不可用')
+
+
+def check_previews(project, rows):
+    # Bound filesystem work per state poll even for large histories.
+    if not rows:
+        return [], []
+    start = thumbnail_cursor.get(project,0) % len(rows)
+    missing_ids, present_ids = [], []
+    for index in range(start, start + min(24,len(rows))):
+        row = rows[index % len(rows)]
+        if row['state'] != '已完成':
+            continue
+        try:
+            if clean_missing(output_path(row),row['id']):
+                missing_ids.append(row['id'])
+            else:
+                present_ids.append(row['id'])
+        except (OSError, HTTPException):
+            continue
+    thumbnail_cursor[project] = start + 24
+    return missing_ids, present_ids
+
+
+
 def missing(j):
     return j['state']=='已完成' and not output_path(j).is_file()
 
@@ -551,6 +644,11 @@ def delete_record(j,record_only,db):
         raise HTTPException(409,'作品路径异常，未删除')
     if record_only and path.exists():
         raise HTTPException(409,'文件已恢复，请刷新后再确认')
+    # An evicted cache is regenerated on demand if deletion rolls back.
+    try:
+        thumbnail_path(path,key).unlink(missing_ok=True)
+    except OSError:
+        raise HTTPException(409,'无法删除缩略图，请检查文件权限')
     staged=None
     try:
         db.execute('BEGIN')
@@ -617,12 +715,13 @@ async def state(project:str=''):
                   project=j.get('project',''),cfg=dict(mode=j['cfg']['mode']),
                   owner=projects.entries.get(j.get('project'),{}).get('name','自由创作'))
              for j in jobs.values() if j['state'] in ACTIVE]
+    absent,present=check_previews(project,visible)
     ram=psutil.virtual_memory()
     return dict(
         **status, image_ready=ready(), bf16_ready=ready('BF16'), pe_ready=pe_ready(), pe_busy=pe_busy, cpu=psutil.cpu_percent(),
         ram=[round((ram.total-ram.available)/2**30,1),round(capacity.value/2**20) or round(ram.total/2**30)],
         free=round(shutil.disk_usage(projects.root(project) if project else S).free/2**30,1),
-        jobs=visible, queue=queue, assets=inputs('.png'), videos=inputs('.mp4'), audios=inputs('.wav'),
+        missing_previews=absent, present_previews=present, jobs=visible, queue=queue, assets=inputs('.png'), videos=inputs('.mp4'), audios=inputs('.wav'),
     )
 
 
@@ -745,6 +844,17 @@ async def action(id:str,op:str,project:str=''):
     if j and j.get('pending_sync'):raise HTTPException(409,'等待项目磁盘恢复')
     if not j or j.get('project','')!=project:raise HTTPException(404)
     if op in ('delete','forget'):return remove_work(j,op=='forget')
+    if op in ('info','folder'):
+        if j['state']!='已完成':raise HTTPException(409)
+        path=output_path(j)
+        try:
+            if op=='info':
+                return dict(path=str(path),size=path.stat().st_size if path.is_file() else None)
+            if not path.is_file():raise HTTPException(404,'原文件不存在')
+            subprocess.Popen(['explorer.exe','/select,',str(path)])
+            return True
+        except OSError:
+            raise HTTPException(409,'无法访问作品目录')
     if op=='like':j['liked']=not j.get('liked')
     elif op=='cancel':
         if j['state']=='排队中':j['state']='已取消'

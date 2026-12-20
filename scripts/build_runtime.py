@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FILES = (
     "VERSION", "CHANGELOG.md", "backend/version.py",
     "backend/app.py", "backend/workspace.py", "backend/projects.py", "frontend/projects.js", "backend/launch.py", "backend/references.py",
-    "backend/engine.cmd", "frontend/app.js", "frontend/references.js",
+    "backend/engine.cmd", "frontend/app.js", "frontend/gallery.js", "frontend/gallery.css", "frontend/references.js",
     "frontend/index.html", "frontend/style.css", "frontend/lake.png",
     "frontend/lucide.min.js", "frontend/lucide-LICENSE.txt",
     "workflows/base.json", "requirements.txt",

@@ -40,7 +40,7 @@ const { chromium } = require("playwright-core"),
       return r.fulfill({ json: {} });
     });
     await p.goto("http://127.0.0.1:18888");
-    await p.locator("#recent video").waitFor({ timeout: 5000 });
+    await p.locator("#recent img[data-kind=video]").waitFor({ timeout: 5000 });
     await p.locator("#reuse").click();
     assert.equal(await p.locator("#steps").inputValue(), "20");
     await p.locator("#generate").click();

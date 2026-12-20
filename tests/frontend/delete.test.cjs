@@ -38,12 +38,12 @@ const { chromium } = require("playwright-core"),
     await p.locator("#recent img").first().waitFor();
     await p.route("**/media/mock0.png", (r) => r.fulfill({ status: 404 }));
     await p.reload();
-    await p.waitForSelector('#recent img[src="/media/mock0.png"]', {
+    await p.waitForSelector('#recent img[src="/api/thumbnail/mock0"]', {
       state: "attached",
     });
     await p.evaluate(() => refresh());
     assert.equal(
-      await p.locator('#recent img[src="/media/mock4.png"]').count(),
+      await p.locator('#recent img[src="/api/thumbnail/mock4"]').count(),
       0,
     );
     await p.waitForSelector('#player img[src="/media/mock0.png"]');
